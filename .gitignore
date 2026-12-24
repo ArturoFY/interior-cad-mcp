@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+outputs/
+*.log
+.DS_Store
+Thumbs.db
+# Keep folder structure in assets/skp_library without tracking heavy binary .skp models
+assets/skp_library/**/*.skp
+assets/skp_library/**/*.skb

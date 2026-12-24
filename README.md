@@ -1,0 +1,67 @@
+# Interior CAD MCP (`ArturoFY/interior-cad-mcp`)
+
+Servidor **MCP (Model Context Protocol)** para conectar **Antigravity** en **Windows 11** con un flujo completo de diseño de interiores:
+
+1. **SketchUp 2025 Desktop** (puente Ruby en `127.0.0.1:9876`): modelado 3D en metros, muros, corte de puertas/ventanas, mobiliario paramétrico o bloques `.skp` locales, materiales, cámaras de perspectiva (2 puntos) y exportación de capturas PNG / planos DXF.
+2. **AutoCAD 2024 Desktop** (`pywin32` COM en vivo + `ezdxf` multiplataforma): creación de capas estándar de arquitectura interior, importación/apertura de planos `.dxf`, acotado, textos y envío de comandos nativos.
+3. **Google Gemini Image API (Nano Banana)**: post-renderizado fotorrealista automatizado tomando directamente las perspectivas PNG de SketchUp + moodboards/referencias de materiales + tus instrucciones de iluminación y estilo.
+
+---
+
+## Instalación rápida en Windows 11 (1 comando)
+
+Requisitos previos en tu PC:
+- **Windows 11** con **SketchUp 2025** y **AutoCAD 2024** instalados
+- **Python 3.11+** (`python --version`)
+- API Key de **Google AI Studio** (`GEMINI_API_KEY`) para los renders fotorrealistas
+
+En PowerShell:
+
+```powershell
+git clone https://github.com/ArturoFY/interior-cad-mcp.git
+cd interior-cad-mcp
+.\scripts\install-windows.ps1 -GeminiApiKey "TU_GEMINI_API_KEY"
+```
+
+El instalador hace automáticamente:
+1. Crea `.venv` e instala `mcp`, `google-genai`, `pillow`, `ezdxf` y `pywin32`.
+2. Copia `sketchup_plugin/su_mcp_bridge.rb` y `su_mcp_bridge/` a `%APPDATA%\SketchUp\SketchUp 2025\SketchUp\Plugins\`.
+3. Registra `interior-cad-mcp` en `%USERPROFILE%\.gemini\config\mcp_config.json` sin borrar tus otros servidores MCP.
+
+### Verificación en 30 segundos
+1. Abre **SketchUp 2025** → verifica `Extensions > Interior CAD MCP Bridge > Status` (debe decir `RUNNING on 127.0.0.1:9876`).
+2. Reinicia **Antigravity** en tu PC.
+3. Escribe en Antigravity: *"Haz `su_ping` y `acad_status` para verificar la conexión"*.
+
+---
+
+## Flujo completo: de un PDF de plano a proyecto terminado
+
+1. **Entrega el PDF del plano** a Antigravity junto con el ambiente a diseñar y el estilo deseado.
+2. **Lectura y validación**: el agente extrae medidas, muros, puertas y ventanas del PDF y confirma contigo cualquier cota dudosa.
+3. **Modelado 3D en SketchUp 2025**:
+   - `su_create_room_shell` / `su_create_wall` / `su_cut_opening`
+   - `su_list_skp_library` → `su_place_skp_component` (o `su_create_box_furniture` para carpintería a medida)
+   - `su_apply_material` + `su_create_scene_camera` (perspectivas a `z=1.55m`, FOV `58°` + planta ortogonal)
+   - `su_capture_viewport` (el agente **ve** la imagen y corrige proporciones/choques)
+4. **Renders fotorrealistas con Google Gemini**:
+   - `render_perspective_gemini` o `render_style_variations` (día/noche, paletas de materiales) guardados en `outputs/renders/`.
+5. **Planos 2D y detalles en AutoCAD 2024**:
+   - `su_export_2d_dxf` → `acad_setup_interior_layers` → `acad_add_plan_elements_dxf` → `acad_open_dxf_live` para detallar y plotear en AutoCAD 2024.
+
+---
+
+## Herramientas MCP expuestas
+
+| Módulo | Herramientas |
+| :--- | :--- |
+| **SketchUp 2025 (`su_*`)** | `su_ping`, `su_get_model_info`, `su_list_entities`, `su_create_tag`, `su_create_room_shell`, `su_create_wall`, `su_cut_opening`, `su_create_box_furniture`, `su_list_skp_library`, `su_place_skp_component`, `su_apply_material`, `su_create_scene_camera`, `su_capture_viewport`, `su_export_2d_dxf`, `su_delete_entity`, `su_undo`, `su_run_ruby` |
+| **AutoCAD 2024 (`acad_*`)** | `acad_status`, `acad_setup_interior_layers`, `acad_add_plan_elements_dxf`, `acad_open_dxf_live`, `acad_send_command` |
+| **Google Gemini Render (`render_*`)** | `render_perspective_gemini`, `render_style_variations` |
+
+## Tests locales
+
+```bash
+pip install -e ".[dev]"
+pytest -v
+```
