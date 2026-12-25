@@ -639,6 +639,43 @@ module InteriorCadMcp
 
       # --- 2D Plan Extraction & Export ---
 
+      def collect_projected_segments_2d(container, parent_tr, seen, out, max_segs = 450)
+        return if out.length >= max_segs
+
+        container.entities.each do |sub|
+          break if out.length >= max_segs
+
+          if sub.is_a?(Sketchup::Edge)
+            next if sub.soft? || sub.smooth? || sub.hidden?
+
+            p1 = sub.start.position.transform(parent_tr)
+            p2 = sub.end.position.transform(parent_tr)
+            x1 = to_m(p1.x).round(3)
+            y1 = to_m(p1.y).round(3)
+            x2 = to_m(p2.x).round(3)
+            y2 = to_m(p2.y).round(3)
+            # Skip vertical-only edges or sub-5mm noise
+            next if ((x2 - x1)**2 + (y2 - y1)**2) < 0.000025
+
+            a = [x1, y1]
+            b = [x2, y2]
+            key = (a <=> b) <= 0 ? [a, b] : [b, a]
+            next if seen[key]
+
+            seen[key] = true
+            out << [x1, y1, x2, y2]
+          elsif sub.is_a?(Sketchup::Group)
+            next unless sub.visible?
+
+            collect_projected_segments_2d(sub, parent_tr * sub.transformation, seen, out, max_segs)
+          elsif sub.is_a?(Sketchup::ComponentInstance)
+            next unless sub.visible?
+
+            collect_projected_segments_2d(sub.definition, parent_tr * sub.transformation, seen, out, max_segs)
+          end
+        end
+      end
+
       def cmd_extract_2d_plan(params)
         exclude_tags = Array(params['exclude_tags'] || %w[01_ARQ_TECHO 01_ARQ_PISO 03_INT_ILUMINACION]).map(&:to_s)
         walls = []
@@ -668,6 +705,11 @@ module InteriorCadMcp
           kind = ent.get_attribute(ATTR_DICT, 'kind')
           is_wall = (kind == 'wall') || ent.layer.name.upcase.include?('MURO')
 
+          segs_2d = []
+          seen_segs = {}
+          src_container = ent.is_a?(Sketchup::ComponentInstance) ? ent.definition : ent
+          collect_projected_segments_2d(src_container, ent.transformation, seen_segs, segs_2d, 450)
+
           if is_wall
             raw_openings = ent.get_attribute(ATTR_DICT, 'openings_json')
             openings = raw_openings ? JSON.parse(raw_openings) : []
@@ -680,7 +722,8 @@ module InteriorCadMcp
               y2: ent.get_attribute(ATTR_DICT, 'y2_m')&.to_f,
               thickness: ent.get_attribute(ATTR_DICT, 'thickness_m')&.to_f || 0.15,
               bbox_2d: { min_x: x0, min_y: y0, max_x: x1, max_y: y1 },
-              openings: openings
+              openings: openings,
+              segments_2d: segs_2d
             }
           else
             # Extract actual 2D footprint corners of the entity's local bounding box transformed to world XY
@@ -701,6 +744,7 @@ module InteriorCadMcp
               name: ent.name.empty? ? ent.definition.name : ent.name,
               tag: ent.layer.name,
               polygon_2d: world_poly,
+              segments_2d: segs_2d,
               bbox_2d: { min_x: x0, min_y: y0, max_x: x1, max_y: y1 },
               width_m: (x1 - x0).round(3),
               depth_m: (y1 - y0).round(3),

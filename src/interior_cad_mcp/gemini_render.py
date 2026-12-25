@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
+import time
 from typing import Any
 
 from PIL import Image
@@ -98,13 +99,48 @@ class GeminiRenderer:
             loaded.append(str(img_path))
 
         client = genai.Client(api_key=self.api_key)
-        response = client.models.generate_content(
-            model=self.model,
-            contents=contents,
-            config=types.GenerateContentConfig(
-                response_modalities=["TEXT", "IMAGE"],
-            ),
+        candidates_models = list(
+            dict.fromkeys([self.model, "gemini-3.1-flash-image", "gemini-2.5-flash-image"])
         )
+        response = None
+        used_model = self.model
+        last_err: Exception | None = None
+
+        for model_name in candidates_models:
+            for attempt in range(2):
+                try:
+                    response = client.models.generate_content(
+                        model=model_name,
+                        contents=contents,
+                        config=types.GenerateContentConfig(
+                            response_modalities=["TEXT", "IMAGE"],
+                        ),
+                    )
+                    used_model = model_name
+                    break
+                except Exception as exc:
+                    last_err = exc
+                    msg = str(exc)
+                    if "503" in msg or "UNAVAILABLE" in msg:
+                        time.sleep(2.0 * (attempt + 1))
+                        continue
+                    if "429" in msg or "RESOURCE_EXHAUSTED" in msg:
+                        break
+                    break
+            if response is not None:
+                break
+
+        if response is None:
+            err_txt = str(last_err or "unknown error")
+            if "429" in err_txt or "RESOURCE_EXHAUSTED" in err_txt:
+                raise RenderError(
+                    f"Gemini API quota exceeded (429 RESOURCE_EXHAUSTED) across models {candidates_models}. "
+                    "Enable billing/paid tier for image generation on your Google AI Studio API key, "
+                    "or render via Antigravity's built-in Nano Banana image generator."
+                ) from last_err
+            raise RenderError(
+                f"Gemini image generation failed across {candidates_models}: {err_txt[:400]}"
+            ) from last_err
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
         saved_image = False
@@ -122,12 +158,12 @@ class GeminiRenderer:
 
         if not saved_image:
             raise RenderError(
-                f"Model '{self.model}' returned no image data. Notes: {' '.join(notes)[:300]}"
+                f"Model '{used_model}' returned no image data. Notes: {' '.join(notes)[:300]}"
             )
 
         return {
             "output_path": str(output_path),
-            "model": self.model,
+            "model": used_model,
             "input_images_used": loaded,
             "prompt_used": prompt,
             "model_notes": " ".join(notes).strip(),

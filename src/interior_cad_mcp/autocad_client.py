@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import platform
+import time
 from pathlib import Path
 from typing import Any
 
@@ -30,7 +31,7 @@ ARCH_DIMSTYLE_ATTRIBS: dict[str, Any] = {
     "dimtxt": 0.09,     # 9 cm modelspace -> ~1.8 mm at 1:50 scale
     "dimasz": 0.06,     # 6 cm arrow size
     "dimdec": 2,        # 2 exact decimal places (4.00, 3.50, 0.90)
-    "dimrnd": 0.0,      # Do not round measurements
+    "dimrnd": 0.01,     # 1 cm precision (ezdxf xround treats 0.0 as integer rounding!)
     "dimzin": 0,        # Keep trailing zeros (4.00)
     "dimexo": 0.05,     # Extension line offset
     "dimexe": 0.06,     # Extension line overshoot
@@ -96,11 +97,18 @@ class AutoCADClient:
                 "Use DXF tools (ezdxf) on non-Windows environments."
             )
         try:
+            import pythoncom  # type: ignore[import-not-found]
             import win32com.client  # type: ignore[import-not-found]
         except ImportError as exc:
             raise AutoCADError(
                 "pywin32 is not installed. Run: pip install pywin32"
             ) from exc
+
+        # FastMCP runs sync tools inside worker threads; COM must be initialized per thread.
+        try:
+            pythoncom.CoInitialize()
+        except Exception:
+            pass
 
         try:
             return win32com.client.GetActiveObject("AutoCAD.Application")
@@ -238,27 +246,68 @@ class AutoCADClient:
                         h.paths.add_polyline_path(poly[:-1], is_closed=True)
                     wall_segments_drawn += 1
             else:
-                bb = w.get("bbox_2d")
-                if bb:
-                    poly = [
-                        (bb["min_x"], bb["min_y"]),
-                        (bb["max_x"], bb["min_y"]),
-                        (bb["max_x"], bb["max_y"]),
-                        (bb["min_x"], bb["max_y"]),
-                        (bb["min_x"], bb["min_y"]),
-                    ]
-                    msp.add_lwpolyline(poly, dxfattribs={"layer": "A-MUROS"})
+                segs = w.get("segments_2d") or []
+                if segs:
+                    for seg in segs:
+                        msp.add_line(
+                            (float(seg[0]), float(seg[1])),
+                            (float(seg[2]), float(seg[3])),
+                            dxfattribs={"layer": "A-MUROS"},
+                        )
                     wall_segments_drawn += 1
+                else:
+                    bb = w.get("bbox_2d")
+                    if bb:
+                        poly = [
+                            (bb["min_x"], bb["min_y"]),
+                            (bb["max_x"], bb["min_y"]),
+                            (bb["max_x"], bb["max_y"]),
+                            (bb["min_x"], bb["max_y"]),
+                            (bb["min_x"], bb["min_y"]),
+                        ]
+                        msp.add_lwpolyline(poly, dxfattribs={"layer": "A-MUROS"})
+                        if include_wall_hatch:
+                            h = msp.add_hatch(dxfattribs={"layer": "A-HATCH"})
+                            h.set_pattern_fill("ANSI31", scale=0.04)
+                            h.paths.add_polyline_path(poly[:-1], is_closed=True)
+                        wall_segments_drawn += 1
 
-        # 2. Draw flat 2D furniture & carpentry footprints with proportional non-overflow labels
+        # 2. Draw flat 2D furniture & carpentry linework with proportional non-overflow labels
         furniture_drawn = 0
         for item in furniture:
+            segs = item.get("segments_2d") or []
             poly_raw = item.get("polygon_2d")
             bb = item.get("bbox_2d") or {}
             tag = str(item.get("tag", "")).upper()
-            layer = "A-CARPINTERIA" if "CARPINT" in tag else "A-MOBILIARIO"
+            name_up = str(item.get("name", "")).upper()
 
-            if poly_raw and len(poly_raw) >= 3:
+            if "VANO" in tag or "PUERTA" in name_up or "VENTANA" in name_up:
+                layer = "A-PUERTAS-VENTANAS"
+            elif "CARPINT" in tag:
+                layer = "A-CARPINTERIA"
+            elif "ILUM" in tag or "LAMP" in name_up:
+                layer = "A-ILUMINACION"
+            elif "ALFOMBRA" in name_up:
+                layer = "A-HATCH"
+            else:
+                layer = "A-MOBILIARIO"
+
+            if segs:
+                for seg in segs:
+                    msp.add_line(
+                        (float(seg[0]), float(seg[1])),
+                        (float(seg[2]), float(seg[3])),
+                        dxfattribs={"layer": layer},
+                    )
+                if bb:
+                    cx = (float(bb["min_x"]) + float(bb["max_x"])) / 2.0
+                    cy = (float(bb["min_y"]) + float(bb["max_y"])) / 2.0
+                else:
+                    xs = [float(s[0]) for s in segs] + [float(s[2]) for s in segs]
+                    ys = [float(s[1]) for s in segs] + [float(s[3]) for s in segs]
+                    cx = (min(xs) + max(xs)) / 2.0
+                    cy = (min(ys) + max(ys)) / 2.0
+            elif poly_raw and len(poly_raw) >= 3:
                 pts = [(float(p[0]), float(p[1])) for p in poly_raw]
                 pts.append(pts[0])
                 msp.add_lwpolyline(pts, dxfattribs={"layer": layer})
@@ -282,12 +331,20 @@ class AutoCADClient:
             if include_furniture_labels:
                 w_m = float(item.get("width_m") or 0.5)
                 d_m = float(item.get("depth_m") or 0.5)
-                # Only label furniture big enough to stay legible & proportional
-                if max(w_m, d_m) >= 0.45:
+                # Label only main furniture pieces cleanly (skip thin frames/rugs/openings that overlap)
+                skip_label = (
+                    layer == "A-PUERTAS-VENTANAS"
+                    or "ALFOMBRA" in name_up
+                    or "PANEL" in name_up
+                    or "ZOCALO" in name_up
+                    or "MANIJA" in name_up
+                    or min(w_m, d_m) < 0.25
+                )
+                if not skip_label and max(w_m, d_m) >= 0.45:
                     raw_name = str(item.get("name") or "").replace("_", " ").strip()
                     short_name = raw_name[:18].upper()
                     if short_name:
-                        txt_h = round(min(0.085, max(0.045, min(w_m, d_m) * 0.14)), 3)
+                        txt_h = round(min(0.072, max(0.045, min(w_m, d_m) * 0.11)), 3)
                         t = msp.add_text(
                             short_name,
                             height=txt_h,
@@ -426,8 +483,15 @@ class AutoCADClient:
         if not dxf_path.exists():
             raise AutoCADError(f"DXF/DWG file not found: {dxf_path}")
         app = self._get_com_app()
+        app.Visible = True
         doc = app.Documents.Open(str(dxf_path.resolve()))
-        doc.SendCommand("_-VIEW _TOP _-VSCURRENT _2 _.ZOOM _E ")
+        time.sleep(0.5)
+        doc.SendCommand("-VIEW _TOP _VSCURRENT _2 _ZOOM _E ")
+        time.sleep(0.3)
+        try:
+            app.ZoomExtents()
+        except Exception:
+            pass
         return {
             "opened_in_autocad": True,
             "document_name": doc.Name,
@@ -448,7 +512,42 @@ class AutoCADClient:
         import win32com.client  # type: ignore[import-not-found]
 
         app = self._get_com_app()
-        doc = app.ActiveDocument
+        app.Visible = True
+        try:
+            doc = app.ActiveDocument
+        except Exception:
+            doc = app.Documents.Open(str(plan_path.resolve()))
+            time.sleep(0.5)
+            doc.SendCommand("-VIEW _TOP _VSCURRENT _2 _ZOOM _E ")
+            return {
+                "inserted_into_active_dwg": True,
+                "active_document": doc.Name,
+                "source_file": str(plan_path.resolve()),
+                "exploded": False,
+            }
+
+        # If the active drawing is an empty default DrawingN.dwg, open DXF natively so ARCH_METROS & hatches stay 100% intact
+        try:
+            is_empty_default = doc.ModelSpace.Count == 0 and doc.Name.lower().startswith("drawing")
+        except Exception:
+            is_empty_default = False
+
+        if is_empty_default and insert_x == 0.0 and insert_y == 0.0:
+            doc = app.Documents.Open(str(plan_path.resolve()))
+            time.sleep(0.5)
+            doc.SendCommand("-VIEW _TOP _VSCURRENT _2 _ZOOM _E ")
+            try:
+                app.ZoomExtents()
+            except Exception:
+                pass
+            return {
+                "inserted_into_active_dwg": True,
+                "active_document": doc.Name,
+                "source_file": str(plan_path.resolve()),
+                "exploded": False,
+                "opened_natively": True,
+            }
+
         pt = win32com.client.VARIANT(
             pythoncom.VT_ARRAY | pythoncom.VT_R8,
             [float(insert_x), float(insert_y), 0.0],
@@ -463,7 +562,11 @@ class AutoCADClient:
             except Exception:
                 exploded = False
 
-        doc.SendCommand("_-VIEW _TOP _-VSCURRENT _2 _.ZOOM _E ")
+        doc.SendCommand("-VIEW _TOP _VSCURRENT _2 _ZOOM _E ")
+        try:
+            app.ZoomExtents()
+        except Exception:
+            pass
         return {
             "inserted_into_active_dwg": True,
             "active_document": doc.Name,
@@ -478,7 +581,11 @@ class AutoCADClient:
         dwg_path.parent.mkdir(parents=True, exist_ok=True)
         app = self._get_com_app()
         doc = app.ActiveDocument
-        doc.SaveAs(str(dwg_path.resolve()))
+        try:
+            # 64 = ac2018_dwg (native AutoCAD 2018–2024 DWG format)
+            doc.SaveAs(str(dwg_path.resolve()), 64)
+        except Exception:
+            doc.SaveAs(str(dwg_path.resolve()))
         return {
             "saved_dwg": True,
             "path": str(dwg_path.resolve()),

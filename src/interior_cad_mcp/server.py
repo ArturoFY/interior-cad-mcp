@@ -326,9 +326,10 @@ def su_save_entity_to_library(
 ) -> str:
     """Save a SketchUp furniture/carpentry group or component as a reusable .skp file inside SKP_LIBRARY_DIR/<category>/."""
     cat_slug = _slug(category).lower()
-    fname = _slug(filename or entity_name).lower()
-    if not fname.endswith(".skp"):
-        fname += ".skp"
+    raw_name = (filename or entity_name).strip()
+    if raw_name.lower().endswith(".skp"):
+        raw_name = raw_name[:-4]
+    fname = _slug(raw_name).lower() + ".skp"
     dest = (settings.skp_library_dir / cat_slug / fname).resolve()
     return _as_json(
         su.call(
