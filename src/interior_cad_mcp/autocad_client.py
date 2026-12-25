@@ -592,6 +592,270 @@ class AutoCADClient:
             "document_name": doc.Name,
         }
 
+    def build_2d_elevation_from_sketchup(
+        self,
+        elev_data: dict[str, Any],
+        dxf_path: Path,
+        title: str | None = None,
+        subtitle: str = "ESCALA 1:25 / 1:50  |  COTAS EN METROS",
+    ) -> dict[str, Any]:
+        """Build a crisp flat 2D (Z=0) architectural interior elevation DXF from `su_extract_2d_elevation`."""
+        dxf_path.parent.mkdir(parents=True, exist_ok=True)
+        doc = ezdxf.new("R2018", setup=True)
+        _ensure_arch_standards(doc)
+        msp = doc.modelspace()
+
+        direction = str(elev_data.get("direction", "north")).upper()
+        elev_title = title or f"ELEVACION INTERIOR - MURO {direction}"
+        items = elev_data.get("items") or []
+        overall = elev_data.get("overall_bounds_2d")
+
+        segments_drawn = 0
+        for item in items:
+            tag = str(item.get("tag", "")).upper()
+            if "MURO" in tag or "PISO" in tag or "TECHO" in tag:
+                layer = "A-MUROS"
+            elif "VANO" in tag or "PUERTA" in tag or "VENTANA" in tag:
+                layer = "A-PUERTAS-VENTANAS"
+            elif "CARPINT" in tag or "TV" in str(item.get("name", "")).upper():
+                layer = "A-CARPINTERIA"
+            elif "ILUM" in tag:
+                layer = "A-ILUMINACION"
+            else:
+                layer = "A-MOBILIARIO"
+
+            for seg in item.get("segments_2d") or []:
+                if len(seg) == 4:
+                    msp.add_line(
+                        (float(seg[0]), float(seg[1])),
+                        (float(seg[2]), float(seg[3])),
+                        dxfattribs={"layer": layer},
+                    )
+                    segments_drawn += 1
+
+        dims_drawn = 0
+        if overall:
+            min_u = float(overall["min_u"])
+            max_u = float(overall["max_u"])
+            min_v = float(overall["min_v"])
+            max_v = float(overall["max_v"])
+            mid_u = (min_u + max_u) / 2.0
+
+            # Finished floor baseline (N.P.T. ±0.00) extending 0.35m on each side
+            msp.add_line((min_u - 0.35, 0.0), (max_u + 0.35, 0.0), dxfattribs={"layer": "A-EJES"})
+            t_npt = msp.add_text("N.P.T. ±0.00", height=0.075, dxfattribs={"layer": "A-TEXTO"})
+            t_npt.set_placement((max_u + 0.42, 0.04), align=TextEntityAlignment.MIDDLE_LEFT)
+
+            # Exterior total width (top) and total height (left)
+            d_top = msp.add_aligned_dim(
+                p1=(min_u, max_v),
+                p2=(max_u, max_v),
+                distance=0.40,
+                dimstyle=ARCH_DIMSTYLE_NAME,
+                dxfattribs={"layer": "A-COTAS"},
+            )
+            d_top.render()
+
+            d_left = msp.add_aligned_dim(
+                p1=(min_u, max(0.0, min_v)),
+                p2=(min_u, max_v),
+                distance=0.40,
+                dimstyle=ARCH_DIMSTYLE_NAME,
+                dxfattribs={"layer": "A-COTAS"},
+            )
+            d_left.render()
+            dims_drawn += 2
+
+            # Clean title block below baseline
+            t_main = msp.add_text(elev_title.upper(), height=0.13, dxfattribs={"layer": "A-TEXTO"})
+            t_main.set_placement((mid_u, min_v - 0.45), align=TextEntityAlignment.MIDDLE_CENTER)
+            t_sub = msp.add_text(subtitle.upper(), height=0.075, dxfattribs={"layer": "A-TEXTO"})
+            t_sub.set_placement((mid_u, min_v - 0.65), align=TextEntityAlignment.MIDDLE_CENTER)
+
+        doc.saveas(str(dxf_path))
+        return {
+            "dxf_path": str(dxf_path),
+            "direction": direction,
+            "dimstyle": ARCH_DIMSTYLE_NAME,
+            "items_drawn": len(items),
+            "segments_drawn": segments_drawn,
+            "dimensions": dims_drawn,
+        }
+
+    def add_sheet_title_block_dxf(
+        self,
+        dxf_path: Path,
+        project_name: str = "PROYECTO DE DISENO INTERIOR",
+        sheet_title: str = "PLANTA DE DISTRIBUCION AMOBLADA",
+        sheet_code: str = "A-01",
+        paper_size: str = "A3",
+        scale: int = 50,
+        designer: str = "ARQUITECTURA E INTERIORISMO",
+        date_str: str | None = None,
+    ) -> dict[str, Any]:
+        """Wrap an existing 2D DXF drawing with an architectural A3/A2 sheet border and cajetin (title block)."""
+        if not dxf_path.exists():
+            raise AutoCADError(f"DXF file not found: {dxf_path}")
+
+        from datetime import date as _date
+
+        doc = ezdxf.readfile(str(dxf_path))
+        _ensure_arch_standards(doc)
+        msp = doc.modelspace()
+
+        # Paper size in meters at requested scale (e.g. A3 = 0.420 x 0.297 m -> at 1:50 = 21.0 x 14.85 m)
+        sizes_m = {"A3": (0.420, 0.297), "A2": (0.594, 0.420), "A1": (0.841, 0.594)}
+        pw_mm, ph_mm = sizes_m.get(paper_size.upper(), sizes_m["A3"])
+        scale_factor = max(10, int(scale))
+        sheet_w = round(pw_mm * scale_factor, 3)
+        sheet_h = round(ph_mm * scale_factor, 3)
+
+        # Compute bounding box of existing entities to center sheet cleanly around drawing
+        xs: list[float] = []
+        ys: list[float] = []
+        for ent in msp:
+            try:
+                if ent.dxftype() == "LINE":
+                    xs.extend([ent.dxf.start.x, ent.dxf.end.x])
+                    ys.extend([ent.dxf.start.y, ent.dxf.end.y])
+                elif ent.dxftype() == "LWPOLYLINE":
+                    for pt in ent.get_points("xy"):
+                        xs.append(pt[0])
+                        ys.append(pt[1])
+            except Exception:
+                pass
+
+        cx = (min(xs) + max(xs)) / 2.0 if xs else 0.0
+        cy = (min(ys) + max(ys)) / 2.0 if ys else 0.0
+
+        # Ensure sheet encloses drawing with breathing room
+        if xs and ys:
+            draw_w = max(xs) - min(xs)
+            draw_h = max(ys) - min(ys)
+            if draw_w + 2.0 > sheet_w or draw_h + 2.0 > sheet_h:
+                ratio = max((draw_w + 3.0) / sheet_w, (draw_h + 3.0) / sheet_h)
+                sheet_w = round(sheet_w * ratio, 3)
+                sheet_h = round(sheet_h * ratio, 3)
+
+        x0 = cx - sheet_w / 2.0
+        y0 = cy - sheet_h / 2.0
+        x1 = x0 + sheet_w
+        y1 = y0 + sheet_h
+        margin = round(0.010 * scale_factor, 3)  # 10 mm paper margin
+
+        # Outer paper outline + inner architectural border
+        msp.add_lwpolyline(
+            [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)],
+            dxfattribs={"layer": "A-EJES"},
+        )
+        bx0, by0, bx1, by1 = x0 + margin, y0 + margin, x1 - margin, y1 - margin
+        msp.add_lwpolyline(
+            [(bx0, by0), (bx1, by0), (bx1, by1), (bx0, by1), (bx0, by0)],
+            dxfattribs={"layer": "A-DETALLES"},
+        )
+
+        # Cajetin (title block) in bottom-right corner (140mm x 36mm on paper)
+        cb_w = round(0.145 * scale_factor, 3)
+        cb_h = round(0.038 * scale_factor, 3)
+        cx0 = bx1 - cb_w
+        cy0 = by0
+        cx1 = bx1
+        cy1 = by0 + cb_h
+
+        msp.add_lwpolyline(
+            [(cx0, cy0), (cx1, cy0), (cx1, cy1), (cx0, cy1), (cx0, cy0)],
+            dxfattribs={"layer": "A-DETALLES"},
+        )
+        # Horizontal dividers inside cajetin
+        row1_y = cy0 + cb_h * 0.62
+        row2_y = cy0 + cb_h * 0.30
+        msp.add_line((cx0, row1_y), (cx1, row1_y), dxfattribs={"layer": "A-DETALLES"})
+        msp.add_line((cx0, row2_y), (cx1, row2_y), dxfattribs={"layer": "A-DETALLES"})
+        # Right code column divider
+        code_x = cx1 - cb_w * 0.24
+        msp.add_line((code_x, cy0), (code_x, cy1), dxfattribs={"layer": "A-DETALLES"})
+
+        h_lg = round(0.0042 * scale_factor, 3)
+        h_md = round(0.0030 * scale_factor, 3)
+        h_sm = round(0.0022 * scale_factor, 3)
+        pad = round(0.003 * scale_factor, 3)
+        today = date_str or _date.today().isoformat()
+
+        t_proj = msp.add_text(project_name.upper()[:38], height=h_lg, dxfattribs={"layer": "A-TEXTO"})
+        t_proj.set_placement((cx0 + pad, (row1_y + cy1) / 2.0), align=TextEntityAlignment.MIDDLE_LEFT)
+
+        t_sheet = msp.add_text(sheet_title.upper()[:42], height=h_md, dxfattribs={"layer": "A-TEXTO"})
+        t_sheet.set_placement((cx0 + pad, (row2_y + row1_y) / 2.0), align=TextEntityAlignment.MIDDLE_LEFT)
+
+        meta_line = f"{designer.upper()[:22]}  |  ESC 1:{scale_factor}  |  {today}"
+        t_meta = msp.add_text(meta_line, height=h_sm, dxfattribs={"layer": "A-TEXTO"})
+        t_meta.set_placement((cx0 + pad, (cy0 + row2_y) / 2.0), align=TextEntityAlignment.MIDDLE_LEFT)
+
+        t_code = msp.add_text(sheet_code.upper()[:8], height=round(h_lg * 1.35, 3), dxfattribs={"layer": "A-TEXTO"})
+        t_code.set_placement(((code_x + cx1) / 2.0, (cy0 + cy1) / 2.0), align=TextEntityAlignment.MIDDLE_CENTER)
+
+        doc.saveas(str(dxf_path))
+        return {
+            "dxf_path": str(dxf_path),
+            "paper_size": paper_size.upper(),
+            "scale": f"1:{scale_factor}",
+            "sheet_code": sheet_code.upper(),
+            "sheet_bounds_m": {"width": sheet_w, "height": sheet_h},
+        }
+
+    def export_active_to_pdf(
+        self,
+        pdf_path: Path,
+        paper_size: str = "A3",
+    ) -> dict[str, Any]:
+        """Plot/export the active AutoCAD 2024 drawing cleanly to PDF via Windows COM."""
+        if pdf_path.suffix.lower() != ".pdf":
+            pdf_path = pdf_path.with_suffix(".pdf")
+        pdf_path.parent.mkdir(parents=True, exist_ok=True)
+        resolved = str(pdf_path.resolve())
+
+        app = self._get_com_app()
+        doc = app.ActiveDocument
+        layout = doc.ActiveLayout
+
+        paper_map = {
+            "A3": "ISO_full_bleed_A3_(420.00_x_297.00_MM)",
+            "A2": "ISO_full_bleed_A2_(594.00_x_420.00_MM)",
+            "A1": "ISO_full_bleed_A1_(841.00_x_594.00_MM)",
+        }
+        canonical_media = paper_map.get(paper_size.upper(), paper_map["A3"])
+
+        try:
+            layout.ConfigName = "DWG To PDF.pc3"
+            try:
+                layout.CanonicalMediaName = canonical_media
+            except Exception:
+                pass
+            layout.PlotType = 1  # acExtents
+            layout.UseStandardScale = True
+            layout.StandardScale = 0  # acScaleToFit
+            layout.CenterPlot = True
+            layout.PlotRotation = 0  # Landscape (0 deg for wide media)
+            doc.Plot.PlotToFile(resolved, "DWG To PDF.pc3")
+            return {
+                "exported_pdf": True,
+                "path": resolved,
+                "paper_size": paper_size.upper(),
+                "document_name": doc.Name,
+            }
+        except Exception:
+            # Fallback via AutoCAD command line -EXPORT PDF
+            escaped = resolved.replace("\\", "/")
+            doc.SendCommand(f'-EXPORT _PDF _C _E _Y "{escaped}"\n')
+            time.sleep(1.0)
+            return {
+                "exported_pdf": pdf_path.exists(),
+                "path": resolved,
+                "paper_size": paper_size.upper(),
+                "document_name": doc.Name,
+                "method": "send_command_fallback",
+            }
+
     def setup_layers_live(self) -> dict[str, Any]:
         app = self._get_com_app()
         doc = app.ActiveDocument

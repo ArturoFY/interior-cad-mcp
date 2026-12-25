@@ -46,19 +46,22 @@ El instalador hace automáticamente:
    - `su_capture_viewport` (el agente **ve** la imagen y corrige proporciones/choques)
 4. **Renders fotorrealistas consistentes con Google Gemini**:
    - `render_perspective_gemini`, `render_relight_existing` o `render_style_variations` (con `lock_to_first_render=True` por defecto para que Día/Noche mantengan el 100% de los muebles, plantas y decoración idénticos).
-5. **Planos 2D limpios (`Z=0`) directo en `.dwg` en AutoCAD 2024**:
-   - `acad_build_2d_plan_from_sketchup` extrae el corte 2D plano real (muros, vanos de puertas/ventanas, mobiliario), aplica el estilo métrico **`ARCH_METROS`** (2 decimales, cotas por fuera de los muros, textos proporcionados), inserta directo en tu `Drawing` abierto y guarda como **`.dwg`**.
-6. **Continuar o rediseñar proyectos avanzados + guardar mobiliario en librería**:
-   - `su_save_model` (respaldo automático), `su_inspect_model_deep`, `su_get_selection`, `su_transform_entity`, `su_clear_non_structural` (rediseñar todo conservando muros/vanos) y `su_save_entity_to_library` (guarda cada mueble creado como `.skp` en `SKP_LIBRARY_DIR`).
+5. **Planos 2D detallados (`Z=0`), elevaciones, cajetín A3/A2 y PDF en AutoCAD 2024**:
+   - `acad_build_2d_plan_from_sketchup` proyecta las aristas reales del mobiliario y muros en `Z=0`, aplica cotas `ARCH_METROS` (2 decimales exactos), inserta directo en AutoCAD 2024 y guarda `.dwg`.
+   - `acad_build_2d_elevation_from_sketchup` proyecta elevaciones de muros focales (TV, cocina, closets), `acad_add_title_block` agrega marco y cajetín A3/A2 y `acad_export_active_to_pdf` plotea directo a PDF.
+6. **Metrado automático (`BOQ`), cotas 3D ocultables y edición de proyectos existentes**:
+   - `su_compute_takeoff_boq` calcula m² de piso/techo/pintura neta, ml de zócalo e inventario de mobiliario y exporta un `.csv` listo para Excel.
+   - `su_add_dimension_3d` + `su_toggle_dimensions` crean cotas 3D en un tag dedicado `05_ARQ_COTAS` que se oculta/muestra con un clic.
+   - `su_save_model`, `su_inspect_model_deep`, `su_get_selection`, `su_transform_entity`, `su_clear_non_structural` y `su_save_entity_to_library`.
 
 ---
 
-## Herramientas MCP expuestas (v0.2.0 — 37 tools)
+## Herramientas MCP expuestas (v0.3.0 — 44 tools)
 
 | Módulo | Herramientas |
 | :--- | :--- |
-| **SketchUp 2025 (`su_*`)** | `su_ping`, `su_get_model_info`, `su_list_entities`, `su_get_selection`, `su_inspect_model_deep`, `su_create_tag`, `su_set_tag_visibility`, `su_save_model`, `su_create_room_shell`, `su_create_wall`, `su_cut_opening`, `su_create_box_furniture`, `su_transform_entity`, `su_clear_non_structural`, `su_list_skp_library`, `su_place_skp_component`, `su_save_entity_to_library`, `su_apply_material`, `su_create_scene_camera`, `su_capture_viewport`, `su_extract_2d_plan`, `su_export_2d_dxf`, `su_export_dwg`, `su_delete_entity`, `su_undo`, `su_run_ruby` |
-| **AutoCAD 2024 (`acad_*`)** | `acad_status`, `acad_setup_interior_layers`, `acad_build_2d_plan_from_sketchup`, `acad_add_plan_elements_dxf`, `acad_insert_plan_into_active_dwg`, `acad_save_active_as_dwg`, `acad_open_dxf_live`, `acad_send_command` |
+| **SketchUp 2025 (`su_*`)** | `su_ping`, `su_get_model_info`, `su_list_entities`, `su_get_selection`, `su_inspect_model_deep`, `su_create_tag`, `su_set_tag_visibility`, `su_save_model`, `su_create_room_shell`, `su_create_wall`, `su_cut_opening`, `su_create_box_furniture`, `su_transform_entity`, `su_clear_non_structural`, `su_list_skp_library`, `su_place_skp_component`, `su_save_entity_to_library`, `su_apply_material`, `su_create_scene_camera`, `su_capture_viewport`, `su_extract_2d_plan`, `su_extract_2d_elevation`, `su_compute_takeoff_boq`, `su_add_dimension_3d`, `su_toggle_dimensions`, `su_export_2d_dxf`, `su_export_dwg`, `su_delete_entity`, `su_undo`, `su_run_ruby` |
+| **AutoCAD 2024 (`acad_*`)** | `acad_status`, `acad_setup_interior_layers`, `acad_build_2d_plan_from_sketchup`, `acad_build_2d_elevation_from_sketchup`, `acad_add_title_block`, `acad_add_plan_elements_dxf`, `acad_insert_plan_into_active_dwg`, `acad_save_active_as_dwg`, `acad_export_active_to_pdf`, `acad_open_dxf_live`, `acad_send_command` |
 | **Google Gemini Render (`render_*`)** | `render_perspective_gemini`, `render_relight_existing`, `render_style_variations` |
 
 ## Tests locales

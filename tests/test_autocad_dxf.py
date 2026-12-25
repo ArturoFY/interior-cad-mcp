@@ -111,3 +111,59 @@ def test_build_2d_plan_from_sketchup_creates_flat_plan_with_openings(tmp_path: P
     assert {"A-MUROS", "A-PUERTAS-VENTANAS", "A-MOBILIARIO", "A-CARPINTERIA", "A-COTAS", "A-TEXTO"}.issubset(
         layers_used
     )
+    assert abs(doc.dimstyles.get(ARCH_DIMSTYLE_NAME).dxf.dimrnd - 0.01) < 1e-6
+
+
+def test_build_2d_elevation_and_add_a3_title_block(tmp_path: Path):
+    client = AutoCADClient()
+    elev_file = tmp_path / "elevacion_norte.dxf"
+
+    elev_data = {
+        "direction": "north",
+        "overall_bounds_2d": {
+            "min_u": 0.0,
+            "max_u": 4.0,
+            "min_v": 0.0,
+            "max_v": 2.6,
+            "width_m": 4.0,
+            "height_m": 2.6,
+        },
+        "items": [
+            {
+                "name": "Mueble_TV",
+                "tag": "02_INT_CARPINTERIA",
+                "segments_2d": [
+                    [0.8, 0.25, 3.2, 0.25],
+                    [3.2, 0.25, 3.2, 0.65],
+                    [3.2, 0.65, 0.8, 0.65],
+                    [0.8, 0.65, 0.8, 0.25],
+                ],
+            },
+            {
+                "name": "Room_Wall_North",
+                "tag": "01_ARQ_MUROS",
+                "segments_2d": [[0.0, 0.0, 4.0, 0.0], [4.0, 0.0, 4.0, 2.6], [4.0, 2.6, 0.0, 2.6], [0.0, 2.6, 0.0, 0.0]],
+            },
+        ],
+    }
+
+    res = client.build_2d_elevation_from_sketchup(elev_data=elev_data, dxf_path=elev_file)
+    assert elev_file.exists()
+    assert res["segments_drawn"] == 8
+    assert res["dimensions"] == 2
+
+    tb_res = client.add_sheet_title_block_dxf(
+        dxf_path=elev_file,
+        project_name="SALA JAPANDI",
+        sheet_title="ELEVACION MURO TV",
+        sheet_code="A-02",
+        paper_size="A3",
+        scale=25,
+    )
+    assert tb_res["paper_size"] == "A3"
+    assert tb_res["scale"] == "1:25"
+    assert tb_res["sheet_code"] == "A-02"
+
+    doc = ezdxf.readfile(str(elev_file))
+    layers_used = {e.dxf.layer for e in doc.modelspace()}
+    assert {"A-MUROS", "A-CARPINTERIA", "A-COTAS", "A-EJES", "A-DETALLES", "A-TEXTO"}.issubset(layers_used)

@@ -1,4 +1,4 @@
-"""Smoke test verifying MCP server v0.2.0 loads cleanly and exposes all expected tools."""
+"""Smoke test verifying MCP server v0.3.0 loads cleanly and exposes all 44 expected tools."""
 
 from __future__ import annotations
 
@@ -7,12 +7,12 @@ import asyncio
 from interior_cad_mcp.server import mcp
 
 
-def test_mcp_server_registers_all_v02_tools():
+def test_mcp_server_registers_all_v03_tools():
     tools = asyncio.run(mcp.list_tools())
     names = {t.name for t in tools}
 
     expected = {
-        # SketchUp 2025 (24 tools)
+        # SketchUp 2025 (30 tools)
         "su_ping",
         "su_get_model_info",
         "su_list_entities",
@@ -34,18 +34,25 @@ def test_mcp_server_registers_all_v02_tools():
         "su_create_scene_camera",
         "su_capture_viewport",
         "su_extract_2d_plan",
+        "su_extract_2d_elevation",
+        "su_compute_takeoff_boq",
+        "su_add_dimension_3d",
+        "su_toggle_dimensions",
         "su_export_2d_dxf",
         "su_export_dwg",
         "su_delete_entity",
         "su_undo",
         "su_run_ruby",
-        # AutoCAD 2024 (8 tools)
+        # AutoCAD 2024 (11 tools)
         "acad_status",
         "acad_setup_interior_layers",
         "acad_build_2d_plan_from_sketchup",
+        "acad_build_2d_elevation_from_sketchup",
+        "acad_add_title_block",
         "acad_add_plan_elements_dxf",
         "acad_insert_plan_into_active_dwg",
         "acad_save_active_as_dwg",
+        "acad_export_active_to_pdf",
         "acad_open_dxf_live",
         "acad_send_command",
         # Google Gemini Image API (3 tools)
@@ -54,5 +61,7 @@ def test_mcp_server_registers_all_v02_tools():
         "render_style_variations",
     }
     missing = expected - names
+    extra = names - expected
     assert not missing, f"Missing MCP tools: {missing}"
-    assert len(names) == len(expected)
+    assert not extra, f"Unexpected MCP tools: {extra}"
+    assert len(names) == 44

@@ -15,6 +15,8 @@ module InteriorCadMcp
       get_selection
       inspect_model_deep
       extract_2d_plan
+      extract_2d_elevation
+      compute_takeoff_boq
       capture_viewport
       export_2d_dxf
       export_dwg
@@ -768,6 +770,283 @@ module InteriorCadMcp
           walls: walls,
           furniture: furniture
         }
+      end
+
+      def collect_projected_segments_elev(container, parent_tr, axis, seen, out, max_segs = 450)
+        return if out.length >= max_segs
+
+        container.entities.each do |sub|
+          break if out.length >= max_segs
+
+          if sub.is_a?(Sketchup::Edge)
+            next if sub.soft? || sub.smooth? || sub.hidden?
+
+            p1 = sub.start.position.transform(parent_tr)
+            p2 = sub.end.position.transform(parent_tr)
+            case axis
+            when 'north'
+              u1 = to_m(p1.x).round(3)
+              u2 = to_m(p2.x).round(3)
+            when 'south'
+              u1 = (-to_m(p1.x)).round(3)
+              u2 = (-to_m(p2.x)).round(3)
+            when 'east'
+              u1 = (-to_m(p1.y)).round(3)
+              u2 = (-to_m(p2.y)).round(3)
+            when 'west'
+              u1 = to_m(p1.y).round(3)
+              u2 = to_m(p2.y).round(3)
+            else
+              u1 = to_m(p1.x).round(3)
+              u2 = to_m(p2.x).round(3)
+            end
+            v1 = to_m(p1.z).round(3)
+            v2 = to_m(p2.z).round(3)
+
+            next if ((u2 - u1)**2 + (v2 - v1)**2) < 0.000025
+
+            a = [u1, v1]
+            b = [u2, v2]
+            key = (a <=> b) <= 0 ? [a, b] : [b, a]
+            next if seen[key]
+
+            seen[key] = true
+            out << [u1, v1, u2, v2]
+          elsif sub.is_a?(Sketchup::Group)
+            next unless sub.visible?
+
+            collect_projected_segments_elev(sub, parent_tr * sub.transformation, axis, seen, out, max_segs)
+          elsif sub.is_a?(Sketchup::ComponentInstance)
+            next unless sub.visible?
+
+            collect_projected_segments_elev(sub.definition, parent_tr * sub.transformation, axis, seen, out, max_segs)
+          end
+        end
+      end
+
+      def cmd_extract_2d_elevation(params)
+        direction = (params['direction'] || 'north').to_s.downcase
+        raise ArgumentError, "Invalid elevation direction: #{direction} (use north, south, east, west)" unless %w[north south east west].include?(direction)
+
+        depth_slice_m = params['depth_slice_m'] ? params['depth_slice_m'].to_f : nil
+        exclude_tags = Array(params['exclude_tags'] || %w[05_ARQ_COTAS]).map(&:to_s)
+        mb = model.bounds
+        items = []
+        min_u = Float::INFINITY
+        min_v = Float::INFINITY
+        max_u = -Float::INFINITY
+        max_v = -Float::INFINITY
+
+        model.entities.each do |ent|
+          next unless ent.is_a?(Sketchup::Group) || ent.is_a?(Sketchup::ComponentInstance)
+          next unless ent.visible? && ent.layer.visible?
+          next if exclude_tags.include?(ent.layer.name)
+
+          bb = ent.bounds
+          next if bb.empty?
+
+          # Optional depth filter: only project elements within depth_slice_m of the target wall face
+          if depth_slice_m && !mb.empty?
+            case direction
+            when 'north'
+              next if to_m(bb.max.y) < (to_m(mb.max.y) - depth_slice_m)
+            when 'south'
+              next if to_m(bb.min.y) > (to_m(mb.min.y) + depth_slice_m)
+            when 'east'
+              next if to_m(bb.max.x) < (to_m(mb.max.x) - depth_slice_m)
+            when 'west'
+              next if to_m(bb.min.x) > (to_m(mb.min.x) + depth_slice_m)
+            end
+          end
+
+          segs = []
+          seen = {}
+          src = ent.is_a?(Sketchup::ComponentInstance) ? ent.definition : ent
+          collect_projected_segments_elev(src, ent.transformation, direction, seen, segs, 450)
+          next if segs.empty?
+
+          us = segs.flat_map { |s| [s[0], s[2]] }
+          vs = segs.flat_map { |s| [s[1], s[3]] }
+          u0, u1 = us.min, us.max
+          v0, v1 = vs.min, vs.max
+          min_u = [min_u, u0].min
+          max_u = [max_u, u1].max
+          min_v = [min_v, v0].min
+          max_v = [max_v, v1].max
+
+          items << {
+            name: ent.name.empty? ? ent.definition.name : ent.name,
+            tag: ent.layer.name,
+            segments_2d: segs,
+            bbox_2d: { min_u: u0, min_v: v0, max_u: u1, max_v: v1 },
+            width_m: (u1 - u0).round(3),
+            height_m: (v1 - v0).round(3)
+          }
+        end
+
+        # Shift horizontal origin U so elevation starts cleanly at U = 0.00
+        shift_u = min_u.finite? ? -min_u : 0.0
+        if shift_u != 0.0
+          items.each do |it|
+            it[:segments_2d] = it[:segments_2d].map do |s|
+              [(s[0] + shift_u).round(3), s[1], (s[2] + shift_u).round(3), s[3]]
+            end
+            it[:bbox_2d][:min_u] = (it[:bbox_2d][:min_u] + shift_u).round(3)
+            it[:bbox_2d][:max_u] = (it[:bbox_2d][:max_u] + shift_u).round(3)
+          end
+        end
+
+        overall = if min_u.finite?
+                    {
+                      min_u: 0.0,
+                      max_u: (max_u - min_u).round(3),
+                      min_v: min_v.round(3),
+                      max_v: max_v.round(3),
+                      width_m: (max_u - min_u).round(3),
+                      height_m: (max_v - min_v).round(3)
+                    }
+                  end
+
+        {
+          direction: direction,
+          depth_slice_m: depth_slice_m,
+          overall_bounds_2d: overall,
+          items_count: items.length,
+          items: items
+        }
+      end
+
+      def cmd_compute_takeoff_boq(_params)
+        floor_area_m2 = 0.0
+        ceiling_area_m2 = 0.0
+        walls_list = []
+        openings_list = []
+        furniture_items = []
+        total_wall_gross_m2 = 0.0
+        total_openings_m2 = 0.0
+        total_baseboard_ml = 0.0
+
+        model.entities.each do |ent|
+          next unless ent.is_a?(Sketchup::Group) || ent.is_a?(Sketchup::ComponentInstance)
+          next unless ent.visible?
+
+          bb = ent.bounds
+          next if bb.empty?
+
+          tag = ent.layer.name
+          tag_up = tag.upcase
+          kind = ent.get_attribute(ATTR_DICT, 'kind').to_s
+          w_m = to_m(bb.width)
+          d_m = to_m(bb.depth)
+          h_m = to_m(bb.height)
+
+          if kind == 'floor' || tag_up.include?('PISO')
+            floor_area_m2 += (w_m * d_m)
+          elsif kind == 'ceiling' || tag_up.include?('TECHO')
+            ceiling_area_m2 += (w_m * d_m)
+          elsif kind == 'wall' || tag_up.include?('MURO')
+            len_m = ent.get_attribute(ATTR_DICT, 'length_m')&.to_f || [w_m, d_m].max
+            wall_h = ent.get_attribute(ATTR_DICT, 'height_m')&.to_f || h_m
+            gross = len_m * wall_h
+            raw_ops = ent.get_attribute(ATTR_DICT, 'openings_json')
+            ops = raw_ops ? JSON.parse(raw_ops) : []
+            op_area = 0.0
+            door_widths = 0.0
+            ops.each do |op|
+              ow = op['width_m'].to_f
+              oh = op['height_m'].to_f
+              op_area += ow * oh
+              door_widths += ow if op['kind'] == 'door' || op['sill_height_m'].to_f <= 0.05
+              openings_list << {
+                wall: ent.name,
+                kind: op['kind'] || 'opening',
+                width_m: ow.round(2),
+                height_m: oh.round(2),
+                sill_height_m: op['sill_height_m'].to_f.round(2),
+                area_m2: (ow * oh).round(2)
+              }
+            end
+            net = [gross - op_area, 0.0].max
+            baseboard = [len_m - door_widths, 0.0].max
+            total_wall_gross_m2 += gross
+            total_openings_m2 += op_area
+            total_baseboard_ml += baseboard
+            walls_list << {
+              name: ent.name,
+              length_m: len_m.round(2),
+              height_m: wall_h.round(2),
+              gross_area_m2: gross.round(2),
+              openings_area_m2: op_area.round(2),
+              net_paint_area_m2: net.round(2),
+              baseboard_ml: baseboard.round(2)
+            }
+          elsif !tag_up.include?('COTA')
+            furniture_items << {
+              name: ent.name.empty? ? ent.definition.name : ent.name,
+              tag: tag,
+              material: ent.material ? ent.material.name : 'Sin asignar',
+              width_m: w_m.round(2),
+              depth_m: d_m.round(2),
+              height_m: h_m.round(2)
+            }
+          end
+        end
+
+        {
+          summary: {
+            floor_area_m2: floor_area_m2.round(2),
+            ceiling_area_m2: ceiling_area_m2.round(2),
+            walls_gross_area_m2: total_wall_gross_m2.round(2),
+            openings_area_m2: total_openings_m2.round(2),
+            walls_net_paint_area_m2: [total_wall_gross_m2 - total_openings_m2, 0.0].max.round(2),
+            baseboard_perimeter_ml: total_baseboard_ml.round(2),
+            openings_count: openings_list.length,
+            furniture_items_count: furniture_items.length
+          },
+          walls: walls_list,
+          openings: openings_list,
+          furniture: furniture_items
+        }
+      end
+
+      def cmd_add_dimension_3d(params)
+        p1_a = params.fetch('start_m')
+        p2_a = params.fetch('end_m')
+        off_a = params['offset_m'] || [0.0, 0.0, 0.25]
+        tag_name = (params['tag'] || '05_ARQ_COTAS').to_s
+
+        p1 = Geom::Point3d.new(p1_a[0].to_f.m, p1_a[1].to_f.m, p1_a[2].to_f.m)
+        p2 = Geom::Point3d.new(p2_a[0].to_f.m, p2_a[1].to_f.m, p2_a[2].to_f.m)
+        off = Geom::Vector3d.new(off_a[0].to_f.m, off_a[1].to_f.m, off_a[2].to_f.m)
+
+        dim = model.entities.add_dimension_linear(p1, p2, off)
+        tag = ensure_tag(tag_name)
+        dim.layer = tag if tag
+
+        {
+          persistent_id: dim.persistent_id,
+          tag: dim.layer.name,
+          distance_m: p1.distance(p2).to_m.round(3),
+          visible: tag.visible?
+        }
+      end
+
+      def cmd_toggle_dimensions(params)
+        tag_name = (params['tag'] || '05_ARQ_COTAS').to_s
+        visible = !!params.fetch('visible')
+        clear_all = !!params['clear']
+
+        if clear_all
+          dims = model.entities.grep(Sketchup::DimensionLinear).select { |d| d.layer.name == tag_name }
+          count = dims.length
+          dims.each { |d| d.erase! if d.valid? }
+          return { tag: tag_name, cleared: count }
+        end
+
+        layer = ensure_tag(tag_name)
+        layer.visible = visible
+        model.active_view.invalidate
+        { tag: layer.name, visible: layer.visible? }
       end
 
       def cmd_create_scene_camera(params)

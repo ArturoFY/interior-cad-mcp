@@ -1,7 +1,8 @@
-"""Unified MCP server (v0.2.0) for SketchUp 2025, AutoCAD 2024, and Gemini Interior Rendering."""
+"""Unified MCP server (v0.3.0) for SketchUp 2025, AutoCAD 2024, and Gemini Interior Rendering."""
 
 from __future__ import annotations
 
+import csv
 import json
 import re
 from datetime import datetime
@@ -482,6 +483,120 @@ def su_export_dwg(
 
 
 @mcp.tool()
+def su_extract_2d_elevation(
+    direction: str = "north",
+    depth_slice_m: float | None = None,
+    exclude_tags: list[str] | None = None,
+) -> str:
+    """Extract a flat 2D interior elevation (XZ/YZ projection) from SketchUp looking north/south/east/west.
+
+    Optional `depth_slice_m` filters only elements within that distance of the target wall (e.g., 1.2 m
+    for a focal TV wall or kitchen run).
+    """
+    params: dict[str, Any] = {"direction": direction}
+    if depth_slice_m is not None:
+        params["depth_slice_m"] = depth_slice_m
+    if exclude_tags is not None:
+        params["exclude_tags"] = exclude_tags
+    return _as_json(su.call("extract_2d_elevation", params))
+
+
+@mcp.tool()
+def su_compute_takeoff_boq(
+    export_csv_filename: str | None = None,
+) -> str:
+    """Compute automatic architectural quantity takeoff (metrado BOQ) from SketchUp: floor/ceiling m2, net wall paint m2, baseboard ml, openings, and furniture inventory.
+
+    Always exports an Excel-ready CSV file under OUTPUT_DIR/metrados/.
+    """
+    boq = su.call("compute_takeoff_boq", {})
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    fname = export_csv_filename or f"metrado_boq_{stamp}.csv"
+    if not fname.lower().endswith(".csv"):
+        fname += ".csv"
+    csv_path = settings.output_dir / "metrados" / fname
+    csv_path.parent.mkdir(parents=True, exist_ok=True)
+
+    summary = boq.get("summary") or {}
+    with csv_path.open("w", newline="", encoding="utf-8-sig") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(["CATEGORIA", "ELEMENTO", "UNIDAD", "CANTIDAD / MEDIDAS", "OBSERVACION"])
+        writer.writerow(["RESUMEN", "Area de piso", "m2", summary.get("floor_area_m2", 0), ""])
+        writer.writerow(["RESUMEN", "Area de techo / cielo raso", "m2", summary.get("ceiling_area_m2", 0), ""])
+        writer.writerow(["RESUMEN", "Muros brutos", "m2", summary.get("walls_gross_area_m2", 0), ""])
+        writer.writerow(["RESUMEN", "Descuento de vanos", "m2", summary.get("openings_area_m2", 0), ""])
+        writer.writerow(["RESUMEN", "Muros netos (pintura/acabado)", "m2", summary.get("walls_net_paint_area_m2", 0), ""])
+        writer.writerow(["RESUMEN", "Zocalo perimetral neto", "ml", summary.get("baseboard_perimeter_ml", 0), "Descontando puertas"])
+        for w in boq.get("walls") or []:
+            writer.writerow([
+                "MURO",
+                w.get("name"),
+                "m2",
+                w.get("net_paint_area_m2"),
+                f"L={w.get('length_m')}m x H={w.get('height_m')}m | Zocalo={w.get('baseboard_ml')}ml",
+            ])
+        for op in boq.get("openings") or []:
+            writer.writerow([
+                "VANO",
+                f"{op.get('kind')} ({op.get('wall')})",
+                "und",
+                f"{op.get('width_m')} x {op.get('height_m')} m",
+                f"Antepecho={op.get('sill_height_m')}m | Area={op.get('area_m2')}m2",
+            ])
+        for item in boq.get("furniture") or []:
+            writer.writerow([
+                "MOBILIARIO",
+                item.get("name"),
+                "und",
+                f"{item.get('width_m')} x {item.get('depth_m')} x {item.get('height_m')} m",
+                f"Tag={item.get('tag')} | Mat={item.get('material')}",
+            ])
+
+    boq["csv_path"] = str(csv_path)
+    return _as_json(boq)
+
+
+@mcp.tool()
+def su_add_dimension_3d(
+    start_m: list[float],
+    end_m: list[float],
+    offset_m: list[float] | None = None,
+    tag: str = "05_ARQ_COTAS",
+) -> str:
+    """Add a native 3D linear dimension in SketchUp placed on a dedicated hideable tag (`05_ARQ_COTAS`)."""
+    return _as_json(
+        su.call(
+            "add_dimension_3d",
+            {
+                "start_m": start_m,
+                "end_m": end_m,
+                "offset_m": offset_m or [0.0, 0.0, 0.25],
+                "tag": tag,
+            },
+        )
+    )
+
+
+@mcp.tool()
+def su_toggle_dimensions(
+    visible: bool,
+    tag: str = "05_ARQ_COTAS",
+    clear: bool = False,
+) -> str:
+    """Show or hide all SketchUp 3D dimensions on `05_ARQ_COTAS` in one click (set clear=True to delete them)."""
+    return _as_json(
+        su.call(
+            "toggle_dimensions",
+            {
+                "visible": visible,
+                "tag": tag,
+                "clear": clear,
+            },
+        )
+    )
+
+
+@mcp.tool()
 def su_delete_entity(entity_name: str) -> str:
     """Delete a SketchUp group or component instance by name or persistent_id."""
     return _as_json(su.call("delete_entity", {"entity_name": entity_name}))
@@ -623,6 +738,90 @@ def acad_save_active_as_dwg(filename: str) -> str:
     if not candidate.is_absolute():
         candidate = settings.output_dir / "dwg" / filename
     return _as_json(acad.save_active_as_dwg(candidate))
+
+
+@mcp.tool()
+def acad_build_2d_elevation_from_sketchup(
+    direction: str = "north",
+    title: str | None = None,
+    depth_slice_m: float | None = 1.5,
+    filename: str | None = None,
+    insert_into_active_dwg: bool = True,
+    insert_x: float = 0.0,
+    insert_y: float = 0.0,
+    save_dwg_filename: str | None = None,
+) -> str:
+    """One-step interior 2D elevation (XZ/YZ projection) from SketchUp 2025 -> AutoCAD 2024 (.dwg) for carpentry/TV/kitchen walls."""
+    params: dict[str, Any] = {"direction": direction}
+    if depth_slice_m is not None:
+        params["depth_slice_m"] = depth_slice_m
+    elev_data = su.call("extract_2d_elevation", params)
+
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    fname = filename or f"elevacion_{_slug(direction)}_{stamp}.dxf"
+    if not fname.lower().endswith(".dxf"):
+        fname += ".dxf"
+    dxf_path = settings.output_dir / "dxf" / fname
+
+    build_res = acad.build_2d_elevation_from_sketchup(
+        elev_data=elev_data,
+        dxf_path=dxf_path,
+        title=title,
+    )
+    out: dict[str, Any] = {"elevation_2d": build_res}
+    if insert_into_active_dwg:
+        try:
+            out["autocad_live"] = acad.insert_plan_into_active_dwg(
+                dxf_path, insert_x=insert_x, insert_y=insert_y, explode=True
+            )
+            if save_dwg_filename:
+                dwg_name = (
+                    save_dwg_filename
+                    if save_dwg_filename.lower().endswith(".dwg")
+                    else f"{save_dwg_filename}.dwg"
+                )
+                out["saved_dwg"] = acad.save_active_as_dwg(settings.output_dir / "dwg" / dwg_name)
+        except Exception as exc:
+            out["autocad_live_note"] = str(exc)
+    return _as_json(out)
+
+
+@mcp.tool()
+def acad_add_title_block(
+    dxf_path: str,
+    project_name: str = "PROYECTO DE DISENO INTERIOR",
+    sheet_title: str = "PLANTA DE DISTRIBUCION AMOBLADA",
+    sheet_code: str = "A-01",
+    paper_size: str = "A3",
+    scale: int = 50,
+    designer: str = "ARQUITECTURA E INTERIORISMO",
+) -> str:
+    """Wrap a 2D DXF plan/elevation with an architectural A3/A2/A1 border and cajetin (title block)."""
+    return _as_json(
+        acad.add_sheet_title_block_dxf(
+            dxf_path=Path(dxf_path).expanduser().resolve(),
+            project_name=project_name,
+            sheet_title=sheet_title,
+            sheet_code=sheet_code,
+            paper_size=paper_size,
+            scale=scale,
+            designer=designer,
+        )
+    )
+
+
+@mcp.tool()
+def acad_export_active_to_pdf(
+    filename: str | None = None,
+    paper_size: str = "A3",
+) -> str:
+    """Plot/export the active AutoCAD 2024 drawing directly to PDF (A3/A2/A1) under OUTPUT_DIR/pdf/."""
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    fname = filename or f"lamina_{stamp}.pdf"
+    candidate = Path(fname)
+    if not candidate.is_absolute():
+        candidate = settings.output_dir / "pdf" / fname
+    return _as_json(acad.export_active_to_pdf(candidate, paper_size=paper_size))
 
 
 @mcp.tool()
