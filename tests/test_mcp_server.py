@@ -35,6 +35,7 @@ def test_mcp_server_registers_all_v03_tools():
         "su_capture_viewport",
         "su_extract_2d_plan",
         "su_extract_2d_elevation",
+        "su_extract_2d_section",
         "su_compute_takeoff_boq",
         "su_add_dimension_3d",
         "su_toggle_dimensions",
@@ -43,9 +44,10 @@ def test_mcp_server_registers_all_v03_tools():
         "su_delete_entity",
         "su_undo",
         "su_run_ruby",
-        # AutoCAD 2024 (11 tools)
+        # AutoCAD 2024 (12 tools)
         "acad_status",
         "acad_setup_interior_layers",
+        "acad_build_master_project_dwg",
         "acad_build_2d_plan_from_sketchup",
         "acad_build_2d_elevation_from_sketchup",
         "acad_add_title_block",
@@ -64,4 +66,4 @@ def test_mcp_server_registers_all_v03_tools():
     extra = names - expected
     assert not missing, f"Missing MCP tools: {missing}"
     assert not extra, f"Unexpected MCP tools: {extra}"
-    assert len(names) == 44
+    assert len(names) == 46

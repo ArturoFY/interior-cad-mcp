@@ -16,6 +16,7 @@ module InteriorCadMcp
       inspect_model_deep
       extract_2d_plan
       extract_2d_elevation
+      extract_2d_section
       compute_takeoff_boq
       capture_viewport
       export_2d_dxf
@@ -910,6 +911,135 @@ module InteriorCadMcp
         {
           direction: direction,
           depth_slice_m: depth_slice_m,
+          overall_bounds_2d: overall,
+          items_count: items.length,
+          items: items
+        }
+      end
+
+      def cmd_extract_2d_section(params)
+        orientation = (params['orientation'] || 'horizontal').to_s.downcase
+        raise ArgumentError, "orientation must be 'horizontal' or 'vertical'" unless %w[horizontal vertical].include?(orientation)
+
+        look_dir = (params['look_direction'] || (orientation == 'horizontal' ? 'north' : 'east')).to_s.downcase
+        if orientation == 'horizontal' && !%w[north south].include?(look_dir)
+          raise ArgumentError, "Horizontal section look_direction must be 'north' or 'south'"
+        end
+        if orientation == 'vertical' && !%w[east west].include?(look_dir)
+          raise ArgumentError, "Vertical section look_direction must be 'east' or 'west'"
+        end
+
+        mb = model.bounds
+        raise 'Active model is empty' if mb.empty?
+
+        if params['cut_coord_m']
+          cut_coord = params['cut_coord_m'].to_f
+        elsif orientation == 'horizontal'
+          cut_coord = ((to_m(mb.min.y) + to_m(mb.max.y)) / 2.0).round(3)
+        else
+          cut_coord = ((to_m(mb.min.x) + to_m(mb.max.x)) / 2.0).round(3)
+        end
+
+        exclude_tags = Array(params['exclude_tags'] || %w[05_ARQ_COTAS]).map(&:to_s)
+        items = []
+        min_u = Float::INFINITY
+        min_v = Float::INFINITY
+        max_u = -Float::INFINITY
+        max_v = -Float::INFINITY
+
+        model.entities.each do |ent|
+          next unless ent.is_a?(Sketchup::Group) || ent.is_a?(Sketchup::ComponentInstance)
+          next unless ent.visible? && ent.layer.visible?
+          next if exclude_tags.include?(ent.layer.name)
+
+          bb = ent.bounds
+          next if bb.empty?
+
+          # Filter out entities strictly behind the viewer (outside cut half-space)
+          ent_min_x = to_m(bb.min.x)
+          ent_max_x = to_m(bb.max.x)
+          ent_min_y = to_m(bb.min.y)
+          ent_max_y = to_m(bb.max.y)
+
+          is_cut = false
+          case look_dir
+          when 'north'
+            next if ent_max_y < (cut_coord - 0.02)
+
+            is_cut = (ent_min_y <= cut_coord + 0.02) && (ent_max_y >= cut_coord - 0.02)
+          when 'south'
+            next if ent_min_y > (cut_coord + 0.02)
+
+            is_cut = (ent_min_y <= cut_coord + 0.02) && (ent_max_y >= cut_coord - 0.02)
+          when 'east'
+            next if ent_max_x < (cut_coord - 0.02)
+
+            is_cut = (ent_min_x <= cut_coord + 0.02) && (ent_max_x >= cut_coord - 0.02)
+          when 'west'
+            next if ent_min_x > (cut_coord + 0.02)
+
+            is_cut = (ent_min_x <= cut_coord + 0.02) && (ent_max_x >= cut_coord - 0.02)
+          end
+
+          segs = []
+          seen = {}
+          src = ent.is_a?(Sketchup::ComponentInstance) ? ent.definition : ent
+          collect_projected_segments_elev(src, ent.transformation, look_dir, seen, segs, 450)
+          next if segs.empty?
+
+          us = segs.flat_map { |s| [s[0], s[2]] }
+          vs = segs.flat_map { |s| [s[1], s[3]] }
+          u0, u1 = us.min, us.max
+          v0, v1 = vs.min, vs.max
+          min_u = [min_u, u0].min
+          max_u = [max_u, u1].max
+          min_v = [min_v, v0].min
+          max_v = [max_v, v1].max
+
+          kind = ent.get_attribute(ATTR_DICT, 'kind').to_s
+          tag_up = ent.layer.name.upcase
+          is_structural = %w[wall floor ceiling].include?(kind) ||
+                          tag_up.include?('MURO') || tag_up.include?('PISO') || tag_up.include?('TECHO')
+
+          items << {
+            name: ent.name.empty? ? ent.definition.name : ent.name,
+            tag: ent.layer.name,
+            is_cut: is_cut && is_structural,
+            is_structural: is_structural,
+            segments_2d: segs,
+            bbox_2d: { min_u: u0, min_v: v0, max_u: u1, max_v: v1 },
+            width_m: (u1 - u0).round(3),
+            height_m: (v1 - v0).round(3)
+          }
+        end
+
+        shift_u = min_u.finite? ? -min_u : 0.0
+        if shift_u != 0.0
+          items.each do |it|
+            it[:segments_2d] = it[:segments_2d].map do |s|
+              [(s[0] + shift_u).round(3), s[1], (s[2] + shift_u).round(3), s[3]]
+            end
+            it[:bbox_2d][:min_u] = (it[:bbox_2d][:min_u] + shift_u).round(3)
+            it[:bbox_2d][:max_u] = (it[:bbox_2d][:max_u] + shift_u).round(3)
+          end
+        end
+
+        overall = if min_u.finite?
+                    {
+                      min_u: 0.0,
+                      max_u: (max_u - min_u).round(3),
+                      min_v: min_v.round(3),
+                      max_v: max_v.round(3),
+                      width_m: (max_u - min_u).round(3),
+                      height_m: (max_v - min_v).round(3)
+                    }
+                  end
+
+        {
+          label: (params['label'] || (orientation == 'horizontal' ? "A-A'" : "B-B'")).to_s,
+          orientation: orientation,
+          look_direction: look_dir,
+          cut_coord_m: cut_coord,
           overall_bounds_2d: overall,
           items_count: items.length,
           items: items

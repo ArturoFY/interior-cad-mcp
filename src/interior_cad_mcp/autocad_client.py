@@ -803,12 +803,94 @@ class AutoCADClient:
             "sheet_bounds_m": {"width": sheet_w, "height": sheet_h},
         }
 
+    def open_master_into_autocad_dwg(
+        self,
+        dxf_path: Path,
+        dwg_path: Path,
+        layout_name: str = "A-01_LAMINA",
+        export_pdf_path: Path | None = None,
+        paper_size: str = "A3",
+    ) -> dict[str, Any]:
+        """Open the unified Model+Layout DXF in AutoCAD 2024, save natively as ONE .dwg, activate the Layout, and optionally export PDF."""
+        if not dxf_path.exists():
+            raise AutoCADError(f"Master DXF file not found: {dxf_path}")
+        if dwg_path.suffix.lower() != ".dwg":
+            dwg_path = dwg_path.with_suffix(".dwg")
+        dwg_path.parent.mkdir(parents=True, exist_ok=True)
+
+        app = self._get_com_app()
+        app.Visible = True
+
+        # Remember empty default DrawingN.dwg so we can close it cleanly and leave only the single master DWG open
+        empty_default_doc = None
+        try:
+            cur = app.ActiveDocument
+            if cur.ModelSpace.Count == 0 and cur.Name.lower().startswith("drawing"):
+                empty_default_doc = cur
+        except Exception:
+            pass
+
+        doc = app.Documents.Open(str(dxf_path.resolve()))
+        time.sleep(0.6)
+
+        if empty_default_doc is not None:
+            try:
+                empty_default_doc.Close(False)
+            except Exception:
+                pass
+
+        # Ensure Model Space is Top 2D Wireframe before switching to Paper Space Layout
+        try:
+            doc.ActiveSpace = 1  # acModelSpace
+            doc.SendCommand("-VIEW _TOP _VSCURRENT _2 _ZOOM _E ")
+            time.sleep(0.3)
+        except Exception:
+            pass
+
+        # Save natively as ONE single .dwg file (64 = ac2018_dwg)
+        try:
+            doc.SaveAs(str(dwg_path.resolve()), 64)
+        except Exception:
+            doc.SaveAs(str(dwg_path.resolve()))
+
+        # Switch to the Paper Space Layout tab so the user sees the framed A3/A2 sheet with all viewports
+        layout_activated = False
+        try:
+            doc.ActiveLayout = doc.Layouts.Item(layout_name)
+            doc.ActiveSpace = 0  # acPaperSpace
+            doc.MSpace = False
+            layout_activated = True
+            time.sleep(0.3)
+            doc.SendCommand("_ZOOM _E ")
+            try:
+                app.ZoomExtents()
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+        res: dict[str, Any] = {
+            "opened_master_dwg": True,
+            "dwg_path": str(dwg_path.resolve()),
+            "document_name": doc.Name,
+            "layout_name": layout_name,
+            "layout_activated": layout_activated,
+        }
+
+        if export_pdf_path is not None:
+            res["pdf"] = self.export_active_to_pdf(
+                export_pdf_path, paper_size=paper_size, layout_name=layout_name
+            )
+
+        return res
+
     def export_active_to_pdf(
         self,
         pdf_path: Path,
         paper_size: str = "A3",
+        layout_name: str | None = None,
     ) -> dict[str, Any]:
-        """Plot/export the active AutoCAD 2024 drawing cleanly to PDF via Windows COM."""
+        """Plot/export the active AutoCAD 2024 drawing (or specific Paper Space Layout) cleanly to PDF via Windows COM."""
         if pdf_path.suffix.lower() != ".pdf":
             pdf_path = pdf_path.with_suffix(".pdf")
         pdf_path.parent.mkdir(parents=True, exist_ok=True)
@@ -816,6 +898,12 @@ class AutoCADClient:
 
         app = self._get_com_app()
         doc = app.ActiveDocument
+        if layout_name:
+            try:
+                doc.ActiveLayout = doc.Layouts.Item(layout_name)
+                time.sleep(0.2)
+            except Exception:
+                pass
         layout = doc.ActiveLayout
 
         paper_map = {
@@ -841,10 +929,10 @@ class AutoCADClient:
                 "exported_pdf": True,
                 "path": resolved,
                 "paper_size": paper_size.upper(),
+                "layout_name": layout.Name,
                 "document_name": doc.Name,
             }
         except Exception:
-            # Fallback via AutoCAD command line -EXPORT PDF
             escaped = resolved.replace("\\", "/")
             doc.SendCommand(f'-EXPORT _PDF _C _E _Y "{escaped}"\n')
             time.sleep(1.0)
@@ -852,6 +940,7 @@ class AutoCADClient:
                 "exported_pdf": pdf_path.exists(),
                 "path": resolved,
                 "paper_size": paper_size.upper(),
+                "layout_name": layout.Name,
                 "document_name": doc.Name,
                 "method": "send_command_fallback",
             }

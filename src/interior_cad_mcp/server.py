@@ -1,4 +1,4 @@
-"""Unified MCP server (v0.3.0) for SketchUp 2025, AutoCAD 2024, and Gemini Interior Rendering."""
+"""Unified MCP server (v0.4.0) for SketchUp 2025, AutoCAD 2024 (Model+Layout Master DWG), and Gemini Interior Rendering."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ except ImportError:  # pragma: no cover - compatibility with mcp 1.x
 from .autocad_client import AutoCADClient
 from .config import Settings
 from .gemini_render import GeminiRenderer
+from .master_sheet import build_master_project_dxf
 from .sketchup_client import SketchUpClient
 
 settings = Settings.from_env()
@@ -502,6 +503,30 @@ def su_extract_2d_elevation(
 
 
 @mcp.tool()
+def su_extract_2d_section(
+    orientation: str = "horizontal",
+    look_direction: str | None = None,
+    cut_coord_m: float | None = None,
+    label: str | None = None,
+    exclude_tags: list[str] | None = None,
+) -> str:
+    """Extract a true architectural 2D section cut (horizontal A-A' or vertical B-B') from SketchUp 2025.
+
+    Separates sliced structural walls/slabs (`is_cut=True`) from projected background furniture/carpentry.
+    """
+    params: dict[str, Any] = {"orientation": orientation}
+    if look_direction:
+        params["look_direction"] = look_direction
+    if cut_coord_m is not None:
+        params["cut_coord_m"] = cut_coord_m
+    if label:
+        params["label"] = label
+    if exclude_tags is not None:
+        params["exclude_tags"] = exclude_tags
+    return _as_json(su.call("extract_2d_section", params))
+
+
+@mcp.tool()
 def su_compute_takeoff_boq(
     export_csv_filename: str | None = None,
 ) -> str:
@@ -811,17 +836,120 @@ def acad_add_title_block(
 
 
 @mcp.tool()
+def acad_build_master_project_dwg(
+    project_name: str = "PROYECTO DE DISENO INTERIOR",
+    sheet_title: str = "PLANTA AMOBLADA, CORTES Y ELEVACION",
+    sheet_code: str = "A-01",
+    dwg_filename: str | None = None,
+    sections: list[dict[str, Any]] | None = None,
+    elevations: list[dict[str, Any]] | None = None,
+    paper_size: str = "A3",
+    preferred_scale: int = 50,
+    layout_name: str = "A-01_LAMINA",
+    designer: str = "ARQUITECTURA E INTERIORISMO",
+    open_in_autocad: bool = True,
+    export_pdf: bool = True,
+) -> str:
+    """Build ONE unified architectural .dwg containing BOTH Model Space and Paper Space Layout (recommended!).
+
+    - **Model Space (1:1 meters, Z=0)**: Detailed furnished floorplan WITH architectural section cut
+      lines (A-A' horizontal, B-B' vertical or custom), full architectural sections (with cut wall/slab
+      hatch + projected background), and interior focal elevations neatly arranged side-by-side.
+    - **Paper Space Layout (`A-01_LAMINA`, ISO A3/A2/A1 in mm)**: Architectural double border, Cajetín
+      (title block), and calibrated display-locked Viewports framing Plan, Sections, and Elevations
+      at exact architectural scales — opened directly in AutoCAD 2024 as ONE .dwg and optionally plotted to PDF.
+
+    Default `sections` when omitted: 2 cuts — horizontal `A-A'` (looking north) and vertical `B-B'` (looking east).
+    Default `elevations` when omitted: 1 focal elevation looking north (`depth_slice_m=1.4`).
+    Pass `sections=[]` or `elevations=[]` to omit either.
+    """
+    plan_data = su.call("extract_2d_plan", {})
+
+    sec_specs = (
+        [
+            {"label": "A-A'", "orientation": "horizontal", "look_direction": "north"},
+            {"label": "B-B'", "orientation": "vertical", "look_direction": "east"},
+        ]
+        if sections is None
+        else sections
+    )
+    elev_specs = (
+        [{"direction": "north", "depth_slice_m": 1.4, "title": "ELEVACION INTERIOR - MURO NORTE"}]
+        if elevations is None
+        else elevations
+    )
+
+    extracted_sections: list[dict[str, Any]] = []
+    for sp in sec_specs:
+        sec_params: dict[str, Any] = {
+            "orientation": sp.get("orientation", "horizontal"),
+            "label": sp.get("label", "A-A'"),
+        }
+        if sp.get("look_direction"):
+            sec_params["look_direction"] = sp["look_direction"]
+        if sp.get("cut_coord_m") is not None:
+            sec_params["cut_coord_m"] = sp["cut_coord_m"]
+        extracted_sections.append(su.call("extract_2d_section", sec_params))
+
+    extracted_elevations: list[dict[str, Any]] = []
+    for ep in elev_specs:
+        ev_params: dict[str, Any] = {"direction": ep.get("direction", "north")}
+        if ep.get("depth_slice_m") is not None:
+            ev_params["depth_slice_m"] = ep["depth_slice_m"]
+        ev_data = su.call("extract_2d_elevation", ev_params)
+        if ep.get("title"):
+            ev_data["title"] = ep["title"]
+        extracted_elevations.append(ev_data)
+
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    base_slug = _slug(dwg_filename[:-4] if dwg_filename and dwg_filename.lower().endswith(".dwg") else (dwg_filename or project_name))
+    dxf_path = settings.output_dir / "dxf" / f"{base_slug}_master_{stamp}.dxf"
+    dwg_path = settings.output_dir / "dwg" / f"{base_slug}.dwg"
+    pdf_path = (settings.output_dir / "pdf" / f"{base_slug}_{_slug(sheet_code)}.pdf") if export_pdf else None
+
+    build_res = build_master_project_dxf(
+        plan_data=plan_data,
+        sections=extracted_sections,
+        elevations=extracted_elevations,
+        dxf_path=dxf_path,
+        project_name=project_name,
+        sheet_title=sheet_title,
+        sheet_code=sheet_code,
+        layout_name=layout_name,
+        paper_size=paper_size,
+        preferred_scale=preferred_scale,
+        designer=designer,
+    )
+
+    out: dict[str, Any] = {"master_sheet": build_res}
+    if open_in_autocad:
+        try:
+            out["autocad_live"] = acad.open_master_into_autocad_dwg(
+                dxf_path=dxf_path,
+                dwg_path=dwg_path,
+                layout_name=layout_name,
+                export_pdf_path=pdf_path,
+                paper_size=paper_size,
+            )
+        except Exception as exc:
+            out["autocad_live_note"] = str(exc)
+
+    return _as_json(out)
+
+
+@mcp.tool()
 def acad_export_active_to_pdf(
     filename: str | None = None,
     paper_size: str = "A3",
+    layout_name: str | None = None,
 ) -> str:
-    """Plot/export the active AutoCAD 2024 drawing directly to PDF (A3/A2/A1) under OUTPUT_DIR/pdf/."""
+    """Plot/export the active AutoCAD 2024 drawing (or specific Paper Space Layout) directly to PDF under OUTPUT_DIR/pdf/."""
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     fname = filename or f"lamina_{stamp}.pdf"
     candidate = Path(fname)
     if not candidate.is_absolute():
         candidate = settings.output_dir / "pdf" / fname
-    return _as_json(acad.export_active_to_pdf(candidate, paper_size=paper_size))
+    return _as_json(acad.export_active_to_pdf(candidate, paper_size=paper_size, layout_name=layout_name))
 
 
 @mcp.tool()
