@@ -43,28 +43,43 @@ def build_interior_render_prompt(
     )
 
 
+def build_relight_consistency_prompt(
+    lighting_instructions: str,
+    extra_instructions: str = "",
+) -> str:
+    """Build a strict relighting prompt that keeps 100% object & decor continuity with an anchor render."""
+    extra = f"\n- Additional refinements: {extra_instructions}" if extra_instructions.strip() else ""
+    return (
+        "STRICT VISUAL CONTINUITY — RELIGHT ONLY: "
+        "The first image is the already-approved photorealistic interior render of this exact room "
+        "(and the optional second image is its SketchUp geometry reference). "
+        "Keep EVERY physical object 100% IDENTICAL in shape, position, texture, and proportions: "
+        "the exact same furniture, cushions, wood slat count & grain, coffee table books & vases, "
+        "plant branches & leaves, curtains & folds, pendant fixture, flooring planks, and camera framing. "
+        "Do NOT add, remove, reshape, or move ANY object or decor item.\n"
+        "ONLY change the lighting, time of day, exterior view through the window, light fixtures "
+        "(turning lamps/LED coves ON or OFF), and corresponding reflections/shadows:\n"
+        f"- Target lighting & atmosphere: {lighting_instructions}{extra}\n"
+        "- Output: ultra-photorealistic architectural photograph matching the exact camera of the anchor render."
+    )
+
+
 class GeminiRenderer:
     def __init__(self, api_key: str, model: str = "gemini-nano-banana-3") -> None:
         self.api_key = api_key
         self.model = model
 
-    def render_from_viewport(
+    def _run_generation(
         self,
-        viewport_image_path: Path,
-        instructions: str,
+        prompt: str,
+        images: list[Path],
         output_path: Path,
-        style: str = "modern contemporary warm minimalism",
-        lighting: str = "soft natural daylight with warm indirect LED accents",
-        reference_images: list[Path] | None = None,
-        preserve_geometry: bool = True,
     ) -> dict[str, Any]:
         if not self.api_key:
             raise RenderError(
-                "GEMINI_API_KEY is not set. Create a free/paid API key in Google AI Studio "
+                "GEMINI_API_KEY is not set. Create an API key in Google AI Studio "
                 "(https://aistudio.google.com/apikey) and set GEMINI_API_KEY in mcp_config.json."
             )
-        if not viewport_image_path.is_file():
-            raise RenderError(f"Viewport image not found: {viewport_image_path}")
 
         try:
             from google import genai
@@ -74,19 +89,13 @@ class GeminiRenderer:
                 "google-genai package is not installed. Run: pip install google-genai"
             ) from exc
 
-        prompt = build_interior_render_prompt(
-            instructions=instructions,
-            style=style,
-            lighting=lighting,
-            preserve_geometry=preserve_geometry,
-        )
-
-        contents: list[Any] = [prompt, Image.open(viewport_image_path)]
-        loaded_refs: list[str] = []
-        for ref_path in reference_images or []:
-            if ref_path.is_file():
-                contents.append(Image.open(ref_path))
-                loaded_refs.append(str(ref_path))
+        contents: list[Any] = [prompt]
+        loaded: list[str] = []
+        for img_path in images:
+            if not img_path.is_file():
+                raise RenderError(f"Input image not found: {img_path}")
+            contents.append(Image.open(img_path))
+            loaded.append(str(img_path))
 
         client = genai.Client(api_key=self.api_key)
         response = client.models.generate_content(
@@ -119,9 +128,49 @@ class GeminiRenderer:
         return {
             "output_path": str(output_path),
             "model": self.model,
-            "source_viewport": str(viewport_image_path),
-            "reference_images_used": loaded_refs,
+            "input_images_used": loaded,
             "prompt_used": prompt,
             "model_notes": " ".join(notes).strip(),
             "rendered_at": datetime.now().isoformat(timespec="seconds"),
         }
+
+    def render_from_viewport(
+        self,
+        viewport_image_path: Path,
+        instructions: str,
+        output_path: Path,
+        style: str = "modern contemporary warm minimalism",
+        lighting: str = "soft natural daylight with warm indirect LED accents",
+        reference_images: list[Path] | None = None,
+        preserve_geometry: bool = True,
+    ) -> dict[str, Any]:
+        prompt = build_interior_render_prompt(
+            instructions=instructions,
+            style=style,
+            lighting=lighting,
+            preserve_geometry=preserve_geometry,
+        )
+        imgs = [viewport_image_path] + [p for p in (reference_images or []) if p.is_file()]
+        res = self._run_generation(prompt=prompt, images=imgs, output_path=output_path)
+        res["source_viewport"] = str(viewport_image_path)
+        return res
+
+    def relight_from_anchor(
+        self,
+        anchor_render_path: Path,
+        lighting_instructions: str,
+        output_path: Path,
+        viewport_image_path: Path | None = None,
+        extra_instructions: str = "",
+    ) -> dict[str, Any]:
+        """Re-render an approved render with new lighting/time-of-day while locking 100% of objects."""
+        prompt = build_relight_consistency_prompt(
+            lighting_instructions=lighting_instructions,
+            extra_instructions=extra_instructions,
+        )
+        imgs = [anchor_render_path]
+        if viewport_image_path and viewport_image_path.is_file():
+            imgs.append(viewport_image_path)
+        res = self._run_generation(prompt=prompt, images=imgs, output_path=output_path)
+        res["anchor_render"] = str(anchor_render_path)
+        return res

@@ -44,20 +44,22 @@ El instalador hace automáticamente:
    - `su_list_skp_library` → `su_place_skp_component` (o `su_create_box_furniture` para carpintería a medida)
    - `su_apply_material` + `su_create_scene_camera` (perspectivas a `z=1.55m`, FOV `58°` + planta ortogonal)
    - `su_capture_viewport` (el agente **ve** la imagen y corrige proporciones/choques)
-4. **Renders fotorrealistas con Google Gemini**:
-   - `render_perspective_gemini` o `render_style_variations` (día/noche, paletas de materiales) guardados en `outputs/renders/`.
-5. **Planos 2D y detalles en AutoCAD 2024**:
-   - `su_export_2d_dxf` → `acad_setup_interior_layers` → `acad_add_plan_elements_dxf` → `acad_open_dxf_live` para detallar y plotear en AutoCAD 2024.
+4. **Renders fotorrealistas consistentes con Google Gemini**:
+   - `render_perspective_gemini`, `render_relight_existing` o `render_style_variations` (con `lock_to_first_render=True` por defecto para que Día/Noche mantengan el 100% de los muebles, plantas y decoración idénticos).
+5. **Planos 2D limpios (`Z=0`) directo en `.dwg` en AutoCAD 2024**:
+   - `acad_build_2d_plan_from_sketchup` extrae el corte 2D plano real (muros, vanos de puertas/ventanas, mobiliario), aplica el estilo métrico **`ARCH_METROS`** (2 decimales, cotas por fuera de los muros, textos proporcionados), inserta directo en tu `Drawing` abierto y guarda como **`.dwg`**.
+6. **Continuar o rediseñar proyectos avanzados + guardar mobiliario en librería**:
+   - `su_save_model` (respaldo automático), `su_inspect_model_deep`, `su_get_selection`, `su_transform_entity`, `su_clear_non_structural` (rediseñar todo conservando muros/vanos) y `su_save_entity_to_library` (guarda cada mueble creado como `.skp` en `SKP_LIBRARY_DIR`).
 
 ---
 
-## Herramientas MCP expuestas
+## Herramientas MCP expuestas (v0.2.0 — 37 tools)
 
 | Módulo | Herramientas |
 | :--- | :--- |
-| **SketchUp 2025 (`su_*`)** | `su_ping`, `su_get_model_info`, `su_list_entities`, `su_create_tag`, `su_create_room_shell`, `su_create_wall`, `su_cut_opening`, `su_create_box_furniture`, `su_list_skp_library`, `su_place_skp_component`, `su_apply_material`, `su_create_scene_camera`, `su_capture_viewport`, `su_export_2d_dxf`, `su_delete_entity`, `su_undo`, `su_run_ruby` |
-| **AutoCAD 2024 (`acad_*`)** | `acad_status`, `acad_setup_interior_layers`, `acad_add_plan_elements_dxf`, `acad_open_dxf_live`, `acad_send_command` |
-| **Google Gemini Render (`render_*`)** | `render_perspective_gemini`, `render_style_variations` |
+| **SketchUp 2025 (`su_*`)** | `su_ping`, `su_get_model_info`, `su_list_entities`, `su_get_selection`, `su_inspect_model_deep`, `su_create_tag`, `su_set_tag_visibility`, `su_save_model`, `su_create_room_shell`, `su_create_wall`, `su_cut_opening`, `su_create_box_furniture`, `su_transform_entity`, `su_clear_non_structural`, `su_list_skp_library`, `su_place_skp_component`, `su_save_entity_to_library`, `su_apply_material`, `su_create_scene_camera`, `su_capture_viewport`, `su_extract_2d_plan`, `su_export_2d_dxf`, `su_export_dwg`, `su_delete_entity`, `su_undo`, `su_run_ruby` |
+| **AutoCAD 2024 (`acad_*`)** | `acad_status`, `acad_setup_interior_layers`, `acad_build_2d_plan_from_sketchup`, `acad_add_plan_elements_dxf`, `acad_insert_plan_into_active_dwg`, `acad_save_active_as_dwg`, `acad_open_dxf_live`, `acad_send_command` |
+| **Google Gemini Render (`render_*`)** | `render_perspective_gemini`, `render_relight_existing`, `render_style_variations` |
 
 ## Tests locales
 

@@ -5,7 +5,7 @@ require 'extensions.rb'
 
 module InteriorCadMcp
   EXTENSION_ID = 'su_mcp_bridge'
-  EXTENSION_VERSION = '0.1.0'
+  EXTENSION_VERSION = '0.2.0'
 
   unless file_loaded?(__FILE__)
     loader = File.join(__dir__, 'su_mcp_bridge', 'main.rb')

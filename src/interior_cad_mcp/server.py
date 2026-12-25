@@ -1,4 +1,4 @@
-"""Unified FastMCP server for SketchUp 2025, AutoCAD 2024, and Gemini Interior Rendering."""
+"""Unified MCP server (v0.2.0) for SketchUp 2025, AutoCAD 2024, and Gemini Interior Rendering."""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ mcp = _MCPServer("interior-cad-mcp")
 
 def _slug(text: str) -> str:
     clean = re.sub(r"[^a-zA-Z0-9_\-]+", "_", text.strip())
-    return clean.strip("_") or "scene"
+    return clean.strip("_") or "item"
 
 
 def _as_json(data: Any) -> str:
@@ -55,7 +55,7 @@ def su_ping() -> str:
 
 @mcp.tool()
 def su_get_model_info() -> str:
-    """Inspect active SketchUp 2025 model: entity counts, tags, scenes, and bounds (meters)."""
+    """Inspect active SketchUp 2025 model: entity counts, tags, scenes, selection count, and bounds (meters)."""
     return _as_json(su.call("get_model_info"))
 
 
@@ -67,9 +67,40 @@ def su_list_entities(tag: str | None = None) -> str:
 
 
 @mcp.tool()
+def su_get_selection() -> str:
+    """Inspect whatever entities the user currently selected with the mouse in SketchUp 2025."""
+    return _as_json(su.call("get_selection"))
+
+
+@mcp.tool()
+def su_inspect_model_deep(max_depth: int = 2) -> str:
+    """Deeply inspect an existing SketchUp model: nested groups/components, materials, tags, scenes, and bounds."""
+    return _as_json(su.call("inspect_model_deep", {"max_depth": max_depth}))
+
+
+@mcp.tool()
 def su_create_tag(name: str) -> str:
     """Create or ensure a SketchUp Tag (layer) exists."""
     return _as_json(su.call("create_tag", {"name": name}))
+
+
+@mcp.tool()
+def su_set_tag_visibility(name: str, visible: bool) -> str:
+    """Show or hide a SketchUp Tag (layer) cleanly."""
+    return _as_json(su.call("set_tag_visibility", {"name": name, "visible": visible}))
+
+
+@mcp.tool()
+def su_save_model(filename: str | None = None, backup_copy: bool = True) -> str:
+    """Save the active SketchUp .skp model or write a timestamped backup copy before major edits/redesigns."""
+    if backup_copy or filename:
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        fname = filename or f"sketchup_backup_{stamp}.skp"
+        if not fname.lower().endswith(".skp"):
+            fname += ".skp"
+        out_path = settings.output_dir / "backups" / fname
+        return _as_json(su.call("save_model", {"output_path": str(out_path)}))
+    return _as_json(su.call("save_model", {}))
 
 
 @mcp.tool()
@@ -84,10 +115,7 @@ def su_create_room_shell(
     origin_z: float = 0.0,
     include_ceiling: bool = True,
 ) -> str:
-    """Create a complete room shell in SketchUp (floor, 4 perimeter walls, optional ceiling) in METERS.
-
-    Inner clear dimensions are `width` (X) x `depth` (Y) x `height` (Z).
-    """
+    """Create a complete room shell in SketchUp (floor, 4 perimeter walls, optional ceiling) in METERS."""
     return _as_json(
         su.call(
             "create_room_shell",
@@ -190,6 +218,49 @@ def su_create_box_furniture(
 
 
 @mcp.tool()
+def su_transform_entity(
+    entity_name: str,
+    move_m: list[float] | None = None,
+    set_position_m: list[float] | None = None,
+    rotate_deg: float | None = None,
+    scale: list[float] | None = None,
+) -> str:
+    """Move (delta or absolute min-corner), rotate around Z, or scale an existing SketchUp group/component."""
+    params: dict[str, Any] = {"entity_name": entity_name}
+    if move_m is not None:
+        params["move_m"] = move_m
+    if set_position_m is not None:
+        params["set_position_m"] = set_position_m
+    if rotate_deg is not None:
+        params["rotate_deg"] = rotate_deg
+    if scale is not None:
+        params["scale"] = scale
+    return _as_json(su.call("transform_entity", params))
+
+
+@mcp.tool()
+def su_clear_non_structural(
+    preserve_tags: list[str] | None = None,
+    preserve_names: list[str] | None = None,
+) -> str:
+    """Clear furniture/decor for a full interior redesign while preserving structural tags (walls, floor, ceiling, openings).
+
+    Pass `preserve_tags=[]` to wipe everything cleanly. Always call `su_save_model(backup_copy=True)` first!
+    """
+    default_keep = ["01_ARQ_MUROS", "01_ARQ_PISO", "01_ARQ_TECHO", "01_ARQ_VANOS"]
+    keep_tags = default_keep if preserve_tags is None else preserve_tags
+    return _as_json(
+        su.call(
+            "clear_non_structural",
+            {
+                "preserve_tags": keep_tags,
+                "preserve_names": preserve_names or [],
+            },
+        )
+    )
+
+
+@mcp.tool()
 def su_list_skp_library(category: str | None = None) -> str:
     """List available local .skp furniture/component files inside SKP_LIBRARY_DIR."""
     base = settings.skp_library_dir
@@ -248,6 +319,29 @@ def su_place_skp_component(
 
 
 @mcp.tool()
+def su_save_entity_to_library(
+    entity_name: str,
+    category: str = "decoracion",
+    filename: str | None = None,
+) -> str:
+    """Save a SketchUp furniture/carpentry group or component as a reusable .skp file inside SKP_LIBRARY_DIR/<category>/."""
+    cat_slug = _slug(category).lower()
+    fname = _slug(filename or entity_name).lower()
+    if not fname.endswith(".skp"):
+        fname += ".skp"
+    dest = (settings.skp_library_dir / cat_slug / fname).resolve()
+    return _as_json(
+        su.call(
+            "save_entity_to_library",
+            {
+                "entity_name": entity_name,
+                "output_path": str(dest),
+            },
+        )
+    )
+
+
+@mcp.tool()
 def su_apply_material(
     entity_name: str,
     material_name: str,
@@ -285,13 +379,14 @@ def su_create_scene_camera(
     two_point_perspective: bool = True,
     hide_tags: list[str] | None = None,
 ) -> str:
-    """Create/update a named SketchUp camera scene (interior perspective or orthographic plan).
-
-    For interior perspectives, eye Z around 1.50-1.60m and FOV 55-65 deg looks natural.
-    For top-down 2D plan views, set perspective=False, eye above room center, up=[0,1,0],
-    and hide_tags=['01_ARQ_TECHO'].
-    """
-    up = [0.0, 1.0, 0.0] if not perspective and abs(eye_m[0] - target_m[0]) < 1e-3 and abs(eye_m[1] - target_m[1]) < 1e-3 else [0.0, 0.0, 1.0]
+    """Create/update a named SketchUp camera scene (interior perspective or orthographic plan)."""
+    up = (
+        [0.0, 1.0, 0.0]
+        if not perspective
+        and abs(eye_m[0] - target_m[0]) < 1e-3
+        and abs(eye_m[1] - target_m[1]) < 1e-3
+        else [0.0, 0.0, 1.0]
+    )
     params: dict[str, Any] = {
         "name": name,
         "eye_m": eye_m,
@@ -331,11 +426,22 @@ def su_capture_viewport(
 
 
 @mcp.tool()
+def su_extract_2d_plan(
+    exclude_tags: list[str] | None = None,
+) -> str:
+    """Extract clean flat 2D (Z=0) architectural wall, opening, and furniture footprints from SketchUp."""
+    params: dict[str, Any] = {}
+    if exclude_tags is not None:
+        params["exclude_tags"] = exclude_tags
+    return _as_json(su.call("extract_2d_plan", params))
+
+
+@mcp.tool()
 def su_export_2d_dxf(
     scene_name: str | None = None,
     filename: str | None = None,
 ) -> str:
-    """Export a 2D orthographic plan/elevation DXF from SketchUp ready for AutoCAD 2024."""
+    """Export a raw DXF file from SketchUp (note: prefer su_extract_2d_plan + acad_build_2d_plan_from_sketchup for clean flat 2D plans)."""
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     fname = filename or f"{_slug(scene_name or 'plan')}_{stamp}.dxf"
     if not fname.lower().endswith(".dxf"):
@@ -344,6 +450,28 @@ def su_export_2d_dxf(
     return _as_json(
         su.call(
             "export_2d_dxf",
+            {
+                "scene_name": scene_name,
+                "output_path": str(out_path),
+            },
+        )
+    )
+
+
+@mcp.tool()
+def su_export_dwg(
+    scene_name: str | None = None,
+    filename: str | None = None,
+) -> str:
+    """Export a native .dwg file directly from SketchUp 2025 Pro."""
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    fname = filename or f"{_slug(scene_name or 'model')}_{stamp}.dwg"
+    if not fname.lower().endswith(".dwg"):
+        fname += ".dwg"
+    out_path = settings.output_dir / "dwg" / fname
+    return _as_json(
+        su.call(
+            "export_dwg",
             {
                 "scene_name": scene_name,
                 "output_path": str(out_path),
@@ -371,7 +499,7 @@ def su_run_ruby(code: str) -> str:
 
 
 # =============================================================================
-# AUTOCAD 2024 TOOLS (Live Windows COM + Headless ezdxf)
+# AUTOCAD 2024 TOOLS (Clean Flat 2D Z=0 Plans + Live Active DWG COM)
 # =============================================================================
 
 
@@ -386,7 +514,7 @@ def acad_setup_interior_layers(
     dxf_path: str | None = None,
     apply_to_live_autocad: bool = False,
 ) -> str:
-    """Create standard interior architecture layers (A-MUROS, A-MOBILIARIO, A-COTAS, etc.)."""
+    """Create standard interior architecture layers and ARCH_METROS dimension style."""
     result: dict[str, Any] = {}
     if dxf_path:
         result["dxf"] = acad.setup_layers_dxf(Path(dxf_path).expanduser().resolve())
@@ -399,6 +527,57 @@ def acad_setup_interior_layers(
 
 
 @mcp.tool()
+def acad_build_2d_plan_from_sketchup(
+    room_title: str = "PLANTA DE DISTRIBUCION AMOBLADA",
+    subtitle: str = "ESCALA 1:50  |  COTAS EN METROS",
+    filename: str | None = None,
+    include_wall_hatch: bool = True,
+    include_furniture_labels: bool = True,
+    insert_into_active_dwg: bool = True,
+    save_dwg_filename: str | None = None,
+    exclude_tags: list[str] | None = None,
+) -> str:
+    """One-step clean flat 2D (Z=0) architectural plan from SketchUp 2025 -> AutoCAD 2024 (.dwg).
+
+    Extracts flat 2D walls, doors/windows, and furniture from SketchUp (zero 3D tilt, zero shadows),
+    applies proportional metric ARCH_METROS dimensions (2 decimals) outside the walls, and inserts
+    directly into the open AutoCAD 2024 drawing (optionally saving natively as .dwg).
+    """
+    params: dict[str, Any] = {}
+    if exclude_tags is not None:
+        params["exclude_tags"] = exclude_tags
+    plan_data = su.call("extract_2d_plan", params)
+
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    fname = filename or f"planta_2d_{_slug(room_title)}_{stamp}.dxf"
+    if not fname.lower().endswith(".dxf"):
+        fname += ".dxf"
+    dxf_path = settings.output_dir / "dxf" / fname
+
+    build_res = acad.build_2d_plan_from_sketchup(
+        plan_data=plan_data,
+        dxf_path=dxf_path,
+        room_title=room_title,
+        subtitle=subtitle,
+        include_wall_hatch=include_wall_hatch,
+        include_furniture_labels=include_furniture_labels,
+    )
+
+    out: dict[str, Any] = {"plan_2d": build_res}
+    if insert_into_active_dwg:
+        try:
+            out["autocad_live"] = acad.insert_plan_into_active_dwg(dxf_path, explode=True)
+            if save_dwg_filename:
+                dwg_name = save_dwg_filename if save_dwg_filename.lower().endswith(".dwg") else f"{save_dwg_filename}.dwg"
+                dwg_path = settings.output_dir / "dwg" / dwg_name
+                out["saved_dwg"] = acad.save_active_as_dwg(dwg_path)
+        except Exception as exc:
+            out["autocad_live_note"] = str(exc)
+
+    return _as_json(out)
+
+
+@mcp.tool()
 def acad_add_plan_elements_dxf(
     dxf_path: str,
     rectangles: list[dict[str, Any]] | None = None,
@@ -406,7 +585,7 @@ def acad_add_plan_elements_dxf(
     labels: list[dict[str, Any]] | None = None,
     dimensions: list[dict[str, Any]] | None = None,
 ) -> str:
-    """Add 2D walls/furniture rectangles, lines, room labels, and aligned dimensions to a DXF plan (METERS)."""
+    """Add 2D walls/furniture rectangles, lines, proportional labels, and ARCH_METROS dimensions to a DXF plan (METERS)."""
     return _as_json(
         acad.add_plan_elements_dxf(
             dxf_path=Path(dxf_path).expanduser().resolve(),
@@ -419,8 +598,35 @@ def acad_add_plan_elements_dxf(
 
 
 @mcp.tool()
+def acad_insert_plan_into_active_dwg(
+    plan_path: str,
+    insert_x: float = 0.0,
+    insert_y: float = 0.0,
+    explode: bool = True,
+) -> str:
+    """Insert a 2D DXF/DWG plan directly into the user's currently open Drawing in AutoCAD 2024 (Top 2D Wireframe view)."""
+    return _as_json(
+        acad.insert_plan_into_active_dwg(
+            plan_path=Path(plan_path).expanduser().resolve(),
+            insert_x=insert_x,
+            insert_y=insert_y,
+            explode=explode,
+        )
+    )
+
+
+@mcp.tool()
+def acad_save_active_as_dwg(filename: str) -> str:
+    """Save the active AutoCAD 2024 drawing natively as a .dwg file under OUTPUT_DIR/dwg/ (or absolute path)."""
+    candidate = Path(filename)
+    if not candidate.is_absolute():
+        candidate = settings.output_dir / "dwg" / filename
+    return _as_json(acad.save_active_as_dwg(candidate))
+
+
+@mcp.tool()
 def acad_open_dxf_live(dxf_path: str) -> str:
-    """Open a DXF file directly inside the running AutoCAD 2024 desktop window on Windows 11."""
+    """Open a DXF/DWG file inside AutoCAD 2024 on Windows 11 and switch to Top 2D Wireframe view."""
     return _as_json(acad.open_dxf_in_autocad(Path(dxf_path).expanduser().resolve()))
 
 
@@ -466,35 +672,81 @@ def render_perspective_gemini(
 
 
 @mcp.tool()
+def render_relight_existing(
+    anchor_render_path: str,
+    lighting_instructions: str,
+    viewport_image_path: str | None = None,
+    extra_instructions: str = "",
+    output_filename: str | None = None,
+) -> str:
+    """Relight an already-approved photorealistic render (e.g. Day -> Night) while locking 100% of furniture, decor, and plant details."""
+    anchor = Path(anchor_render_path).expanduser().resolve()
+    vp = Path(viewport_image_path).expanduser().resolve() if viewport_image_path else None
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    fname = output_filename or f"relight_{_slug(anchor.stem)}_{stamp}.png"
+    out_path = settings.output_dir / "renders" / fname
+
+    return _as_json(
+        renderer.relight_from_anchor(
+            anchor_render_path=anchor,
+            lighting_instructions=lighting_instructions,
+            output_path=out_path,
+            viewport_image_path=vp,
+            extra_instructions=extra_instructions,
+        )
+    )
+
+
+@mcp.tool()
 def render_style_variations(
     viewport_image_path: str,
     base_instructions: str,
     variants: list[dict[str, str]],
     reference_image_paths: list[str] | None = None,
+    lock_to_first_render: bool = True,
 ) -> str:
-    """Render multiple lighting or material variants from one SketchUp perspective in batch.
+    """Render lighting or style variants from one SketchUp perspective in batch.
 
-    Each item in `variants` accepts keys: `name`, `style`, `lighting`, `extra_instructions`.
+    When `lock_to_first_render=True` (default), Variant 1 renders from the SketchUp viewport and
+    Variants 2..N chain off Variant 1 via `relight_from_anchor` so every plant leaf, wood grain,
+    vase, curtain fold, and furniture piece stays 100% visually consistent between Day & Night renders.
     """
     src = Path(viewport_image_path).expanduser().resolve()
     refs = [Path(p).expanduser().resolve() for p in (reference_image_paths or [])]
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     outputs = []
+    anchor_path: Path | None = None
+
     for idx, var in enumerate(variants, start=1):
         vname = _slug(var.get("name", f"variant_{idx}"))
         out_path = settings.output_dir / "renders" / f"render_{_slug(src.stem)}_{vname}_{stamp}.png"
-        combined = f"{base_instructions}. {var.get('extra_instructions', '')}".strip()
-        res = renderer.render_from_viewport(
-            viewport_image_path=src,
-            instructions=combined,
-            output_path=out_path,
-            style=var.get("style", "modern contemporary warm minimalism"),
-            lighting=var.get("lighting", "soft natural daylight"),
-            reference_images=refs,
-            preserve_geometry=True,
-        )
+        extra = var.get("extra_instructions", "")
+
+        if idx == 1 or not lock_to_first_render or anchor_path is None:
+            combined = f"{base_instructions}. {extra}".strip()
+            res = renderer.render_from_viewport(
+                viewport_image_path=src,
+                instructions=combined,
+                output_path=out_path,
+                style=var.get("style", "modern contemporary warm minimalism"),
+                lighting=var.get("lighting", "soft natural daylight"),
+                reference_images=refs,
+                preserve_geometry=True,
+            )
+            if idx == 1:
+                anchor_path = out_path
+        else:
+            lighting_desc = var.get("lighting", "warm evening interior lighting with 3000K indirect LEDs")
+            res = renderer.relight_from_anchor(
+                anchor_render_path=anchor_path,
+                lighting_instructions=lighting_desc,
+                output_path=out_path,
+                viewport_image_path=src,
+                extra_instructions=extra,
+            )
         outputs.append({"variant": vname, **res})
-    return _as_json({"count": len(outputs), "renders": outputs})
+
+    return _as_json({"count": len(outputs), "locked_to_anchor": lock_to_first_render, "renders": outputs})
 
 
 def main() -> None:

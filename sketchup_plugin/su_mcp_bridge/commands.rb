@@ -3,11 +3,23 @@
 require 'fileutils'
 
 module InteriorCadMcp
-  # Implements SketchUp 2025 modeling, scene, viewport capture, and DXF export
-  # commands. All coordinates and dimensions in params/results use METERS.
+  # Implements SketchUp 2025 modeling, inspection, library saving, 2D plan
+  # extraction, viewport capture, and DXF/DWG export commands.
+  # All coordinates and dimensions in params/results use METERS.
   module Commands
     ATTR_DICT = 'interior_cad_mcp'
-    READ_ONLY_METHODS = %w[ping get_model_info list_entities capture_viewport export_2d_dxf].freeze
+    READ_ONLY_METHODS = %w[
+      ping
+      get_model_info
+      list_entities
+      get_selection
+      inspect_model_deep
+      extract_2d_plan
+      capture_viewport
+      export_2d_dxf
+      export_dwg
+      save_model
+    ].freeze
 
     class << self
       def dispatch(method_name, params)
@@ -17,16 +29,14 @@ module InteriorCadMcp
         if READ_ONLY_METHODS.include?(method_name)
           send(handler, params)
         else
-          model = Sketchup.active_model
-          raise 'No active SketchUp model' unless model
-
-          model.start_operation("MCP: #{method_name}", true)
+          m = model
+          m.start_operation("MCP: #{method_name}", true)
           begin
             result = send(handler, params)
-            model.commit_operation
+            m.commit_operation
             result
           rescue StandardError => e
-            model.abort_operation
+            m.abort_operation
             raise e
           end
         end
@@ -70,18 +80,49 @@ module InteriorCadMcp
         Sketchup::Color.new(r, g, b)
       end
 
-      def find_entity_by_name_or_id(identifier)
+      def find_entity_by_name_or_id(identifier, entities = nil)
         target = identifier.to_s
-        model.entities.grep(Sketchup::Group).each do |g|
-          return g if g.name == target || g.persistent_id.to_s == target
+        scope = entities || model.entities
+        scope.each do |ent|
+          next unless ent.is_a?(Sketchup::Group) || ent.is_a?(Sketchup::ComponentInstance)
+          return ent if ent.name == target || ent.persistent_id.to_s == target
         end
-        model.entities.grep(Sketchup::ComponentInstance).each do |c|
-          return c if c.name == target || c.persistent_id.to_s == target
+        # Fallback: search 1 level deeper inside groups/components
+        if entities.nil?
+          scope.each do |ent|
+            next unless ent.is_a?(Sketchup::Group) || ent.is_a?(Sketchup::ComponentInstance)
+
+            found = find_entity_by_name_or_id(target, ent.definition.entities)
+            return found if found
+          end
         end
         nil
       end
 
-      # --- Commands ---
+      def summarize_entity(ent, depth = 0, max_depth = 1)
+        info = {
+          persistent_id: ent.persistent_id,
+          type: ent.is_a?(Sketchup::Group) ? 'Group' : 'ComponentInstance',
+          name: ent.name,
+          definition: ent.respond_to?(:definition) ? ent.definition.name : nil,
+          tag: ent.layer.name,
+          visible: ent.visible?,
+          material: ent.material ? ent.material.name : nil,
+          bounds_m: bbox_to_hash(ent.bounds)
+        }
+        if depth < max_depth && ent.respond_to?(:definition)
+          children = []
+          ent.definition.entities.each do |child|
+            next unless child.is_a?(Sketchup::Group) || child.is_a?(Sketchup::ComponentInstance)
+
+            children << summarize_entity(child, depth + 1, max_depth)
+          end
+          info[:children] = children unless children.empty?
+        end
+        info
+      end
+
+      # --- Inspection & Project Continuation Commands ---
 
       def cmd_ping(_params)
         {
@@ -102,8 +143,10 @@ module InteriorCadMcp
           entity_count: m.entities.length,
           groups_count: m.entities.grep(Sketchup::Group).length,
           components_count: m.entities.grep(Sketchup::ComponentInstance).length,
-          tags: m.layers.map(&:name),
+          tags: m.layers.map { |l| { name: l.name, visible: l.visible? } },
           scenes: m.pages.map(&:name),
+          materials_count: m.materials.length,
+          selection_count: m.selection.length,
           bounds_m: m.bounds.empty? ? nil : bbox_to_hash(m.bounds)
         }
       end
@@ -115,17 +158,56 @@ module InteriorCadMcp
           next unless ent.is_a?(Sketchup::Group) || ent.is_a?(Sketchup::ComponentInstance)
           next if tag_filter && ent.layer.name != tag_filter
 
-          items << {
-            persistent_id: ent.persistent_id,
-            type: ent.is_a?(Sketchup::Group) ? 'Group' : 'ComponentInstance',
-            name: ent.name,
-            definition: ent.respond_to?(:definition) ? ent.definition.name : nil,
-            tag: ent.layer.name,
-            visible: ent.visible?,
-            bounds_m: bbox_to_hash(ent.bounds)
-          }
+          items << summarize_entity(ent, 0, 0)
         end
         { count: items.length, entities: items }
+      end
+
+      def cmd_get_selection(_params)
+        sel = model.selection
+        items = []
+        sel.each do |ent|
+          if ent.is_a?(Sketchup::Group) || ent.is_a?(Sketchup::ComponentInstance)
+            items << summarize_entity(ent, 0, 1)
+          else
+            items << {
+              type: ent.typename,
+              persistent_id: ent.respond_to?(:persistent_id) ? ent.persistent_id : nil,
+              tag: ent.respond_to?(:layer) ? ent.layer.name : nil
+            }
+          end
+        end
+        { count: items.length, selection: items }
+      end
+
+      def cmd_inspect_model_deep(params)
+        max_depth = (params['max_depth'] || 2).to_i
+        max_depth = [[max_depth, 0].max, 4].min
+        m = model
+        entities = []
+        m.entities.each do |ent|
+          next unless ent.is_a?(Sketchup::Group) || ent.is_a?(Sketchup::ComponentInstance)
+
+          entities << summarize_entity(ent, 0, max_depth)
+        end
+        materials = m.materials.map do |mat|
+          c = mat.color
+          {
+            name: mat.name,
+            hex: format('#%02X%02X%02X', c.red, c.green, c.blue),
+            has_texture: !mat.texture.nil?,
+            alpha: mat.alpha.round(2)
+          }
+        end
+        {
+          title: m.title.empty? ? '(Untitled)' : m.title,
+          path: m.path,
+          bounds_m: m.bounds.empty? ? nil : bbox_to_hash(m.bounds),
+          tags: m.layers.map { |l| { name: l.name, visible: l.visible? } },
+          scenes: m.pages.map(&:name),
+          materials: materials,
+          entities: entities
+        }
       end
 
       def cmd_create_tag(params)
@@ -135,6 +217,39 @@ module InteriorCadMcp
         layer = ensure_tag(name)
         { name: layer.name, visible: layer.visible? }
       end
+
+      def cmd_set_tag_visibility(params)
+        name = params.fetch('name').to_s.strip
+        visible = !!params.fetch('visible')
+        layer = model.layers[name]
+        raise ArgumentError, "Tag not found: #{name}" unless layer
+
+        layer.visible = visible
+        model.active_view.invalidate
+        { name: layer.name, visible: layer.visible? }
+      end
+
+      def cmd_save_model(params)
+        out_path = params['output_path']
+        m = model
+        if out_path && !out_path.to_s.strip.empty?
+          dest = out_path.to_s
+          FileUtils.mkdir_p(File.dirname(dest))
+          ok = m.save_copy(dest)
+          raise "Failed to save model copy to #{dest}" unless ok
+
+          { saved: true, mode: 'copy', path: dest }
+        else
+          raise 'Model has not been saved yet; pass output_path to save it.' if m.path.empty?
+
+          ok = m.save
+          raise "Failed to save model to #{m.path}" unless ok
+
+          { saved: true, mode: 'overwrite', path: m.path }
+        end
+      end
+
+      # --- Modeling & Redesign Commands ---
 
       def cmd_create_wall(params)
         name = (params['name'] || "Wall_#{Time.now.to_i}").to_s
@@ -154,7 +269,6 @@ module InteriorCadMcp
 
         angle_rad = Math.atan2(dy, dx)
 
-        # Build wall in local coordinates along +X (0..length_m), thickness centered on Y (-t/2..+t/2)
         group = model.entities.add_group
         group.name = name
         tag = ensure_tag(tag_name)
@@ -175,11 +289,16 @@ module InteriorCadMcp
         tr_move = Geom::Transformation.translation(Geom::Point3d.new(x1.m, y1.m, z.m))
         group.transform!(tr_move * tr_rot)
 
-        # Persist wall geometry metadata so cut_opening works reliably at any angle
+        # Persist wall geometry metadata so cut_opening & extract_2d_plan are exact
         group.set_attribute(ATTR_DICT, 'kind', 'wall')
+        group.set_attribute(ATTR_DICT, 'x1_m', x1)
+        group.set_attribute(ATTR_DICT, 'y1_m', y1)
+        group.set_attribute(ATTR_DICT, 'x2_m', x2)
+        group.set_attribute(ATTR_DICT, 'y2_m', y2)
         group.set_attribute(ATTR_DICT, 'length_m', length_m)
         group.set_attribute(ATTR_DICT, 'thickness_m', thickness)
         group.set_attribute(ATTR_DICT, 'height_m', height)
+        group.set_attribute(ATTR_DICT, 'openings_json', '[]')
 
         if params['color_hex']
           mat = model.materials.add("Mat_#{name}_#{Time.now.to_i}")
@@ -212,10 +331,10 @@ module InteriorCadMcp
 
         created = {}
 
-        # Floor slab (top surface at oz)
         floor_g = model.entities.add_group
         floor_g.name = "#{prefix}_Floor"
         floor_g.layer = ensure_tag('01_ARQ_PISO')
+        floor_g.set_attribute(ATTR_DICT, 'kind', 'floor')
         f_pts = [
           Geom::Point3d.new((ox - wall_t).m, (oy - wall_t).m, (oz - slab_t).m),
           Geom::Point3d.new((ox + width + wall_t).m, (oy - wall_t).m, (oz - slab_t).m),
@@ -227,7 +346,6 @@ module InteriorCadMcp
         f_face.pushpull(slab_t.m)
         created[:floor] = floor_g.name
 
-        # 4 perimeter walls (inner clear dimensions = width x depth)
         half = wall_t / 2.0
         wall_specs = [
           ["#{prefix}_Wall_South", ox - wall_t, oy - half, ox + width + wall_t, oy - half],
@@ -251,6 +369,7 @@ module InteriorCadMcp
           ceil_g = model.entities.add_group
           ceil_g.name = "#{prefix}_Ceiling"
           ceil_g.layer = ensure_tag('01_ARQ_TECHO')
+          ceil_g.set_attribute(ATTR_DICT, 'kind', 'ceiling')
           c_pts = [
             Geom::Point3d.new((ox - wall_t).m, (oy - wall_t).m, (oz + height).m),
             Geom::Point3d.new((ox + width + wall_t).m, (oy - wall_t).m, (oz + height).m),
@@ -280,9 +399,9 @@ module InteriorCadMcp
         width_m = params.fetch('width_m').to_f
         height_m = params.fetch('height_m').to_f
         sill_m = (params['sill_height_m'] || 0.0).to_f
+        kind = sill_m <= 0.05 ? 'door' : 'window'
 
         half_t = thickness / 2.0
-        # Draw cutout rectangle on the -Y local face of the wall group
         pts = [
           Geom::Point3d.new(offset_m.m, -half_t.m, sill_m.m),
           Geom::Point3d.new((offset_m + width_m).m, -half_t.m, sill_m.m),
@@ -294,12 +413,24 @@ module InteriorCadMcp
         cut_face = ents.add_face(pts)
         raise 'Could not create opening face on wall (verify offset/dimensions stay inside wall)' unless cut_face
 
-        # Push inward (+Y local direction) through the full wall thickness
         push_dist = cut_face.normal.y > 0 ? thickness.m : -thickness.m
         cut_face.pushpull(push_dist)
 
+        # Record opening metadata for clean 2D CAD plans
+        raw_openings = wall.get_attribute(ATTR_DICT, 'openings_json') || '[]'
+        openings = JSON.parse(raw_openings)
+        openings << {
+          'kind' => kind,
+          'offset_m' => offset_m,
+          'width_m' => width_m,
+          'height_m' => height_m,
+          'sill_height_m' => sill_m
+        }
+        wall.set_attribute(ATTR_DICT, 'openings_json', JSON.generate(openings))
+
         {
           wall: wall.name,
+          kind: kind,
           opening_m: { offset: offset_m, width: width_m, height: height_m, sill: sill_m }
         }
       end
@@ -334,6 +465,8 @@ module InteriorCadMcp
         tr_move = Geom::Transformation.translation(Geom::Point3d.new(x.m, y.m, z.m))
         group.transform!(tr_move * tr_rot)
 
+        group.set_attribute(ATTR_DICT, 'kind', 'furniture')
+
         if params['color_hex']
           mat = model.materials.add("Mat_#{name}_#{Time.now.to_i}")
           mat.color = hex_to_color(params['color_hex'])
@@ -345,6 +478,69 @@ module InteriorCadMcp
           persistent_id: group.persistent_id,
           tag: group.layer.name,
           bounds_m: bbox_to_hash(group.bounds)
+        }
+      end
+
+      def cmd_transform_entity(params)
+        ent = find_entity_by_name_or_id(params.fetch('entity_name'))
+        raise ArgumentError, "Entity not found: #{params['entity_name']}" unless ent
+
+        if params['move_m'].is_a?(Array) && params['move_m'].length == 3
+          dx, dy, dz = params['move_m'].map(&:to_f)
+          ent.transform!(Geom::Transformation.translation(Geom::Vector3d.new(dx.m, dy.m, dz.m)))
+        end
+
+        if params['set_position_m'].is_a?(Array) && params['set_position_m'].length == 3
+          tx, ty, tz = params['set_position_m'].map(&:to_f)
+          cur = ent.bounds.min
+          vec = Geom::Vector3d.new(tx.m - cur.x, ty.m - cur.y, tz.m - cur.z)
+          ent.transform!(Geom::Transformation.translation(vec))
+        end
+
+        if params['rotate_deg']
+          deg = params['rotate_deg'].to_f
+          center = ent.bounds.center
+          pivot = Geom::Point3d.new(center.x, center.y, ent.bounds.min.z)
+          ent.transform!(Geom::Transformation.rotation(pivot, Z_AXIS, deg.degrees))
+        end
+
+        if params['scale'].is_a?(Array) && params['scale'].length == 3
+          sx, sy, sz = params['scale'].map(&:to_f)
+          anchor = ent.bounds.min
+          ent.transform!(Geom::Transformation.scaling(anchor, sx, sy, sz))
+        end
+
+        {
+          name: ent.name,
+          persistent_id: ent.persistent_id,
+          bounds_m: bbox_to_hash(ent.bounds)
+        }
+      end
+
+      def cmd_clear_non_structural(params)
+        preserve_tags = Array(params['preserve_tags']).map(&:to_s)
+        preserve_names = Array(params['preserve_names']).map(&:to_s)
+        to_erase = []
+        kept = []
+
+        model.entities.each do |ent|
+          next unless ent.is_a?(Sketchup::Group) || ent.is_a?(Sketchup::ComponentInstance)
+
+          if preserve_tags.include?(ent.layer.name) || preserve_names.include?(ent.name)
+            kept << ent.name
+          else
+            to_erase << ent
+          end
+        end
+
+        removed_names = to_erase.map(&:name)
+        to_erase.each { |e| e.erase! if e.valid? }
+
+        {
+          removed_count: removed_names.length,
+          removed: removed_names,
+          preserved_count: kept.length,
+          preserved_tags: preserve_tags
         }
       end
 
@@ -367,7 +563,6 @@ module InteriorCadMcp
         tag = ensure_tag(tag_name)
         inst.layer = tag if tag
 
-        # Optional uniform or axis-specific scaling to target size in meters
         bb = inst.bounds
         sx = params['target_width_m'] && bb.width > 0 ? (params['target_width_m'].to_f.m / bb.width) : 1.0
         sy = params['target_depth_m'] && bb.depth > 0 ? (params['target_depth_m'].to_f.m / bb.depth) : 1.0
@@ -383,6 +578,38 @@ module InteriorCadMcp
           persistent_id: inst.persistent_id,
           tag: inst.layer.name,
           bounds_m: bbox_to_hash(inst.bounds)
+        }
+      end
+
+      def cmd_save_entity_to_library(params)
+        ent_id = params.fetch('entity_name')
+        dest_path = params.fetch('output_path').to_s
+        ent = find_entity_by_name_or_id(ent_id)
+        raise ArgumentError, "Entity not found: #{ent_id}" unless ent
+
+        FileUtils.mkdir_p(File.dirname(dest_path))
+
+        # Convert Group to ComponentInstance (preserving name & tag) so definition.save_as works cleanly
+        if ent.is_a?(Sketchup::Group)
+          saved_name = ent.name
+          saved_tag = ent.layer
+          comp = ent.to_component
+          comp.name = saved_name
+          comp.layer = saved_tag
+          comp.definition.name = saved_name unless saved_name.empty?
+          defn = comp.definition
+        else
+          defn = ent.definition
+        end
+
+        ok = defn.save_as(dest_path)
+        raise "SketchUp failed to save component to #{dest_path}" unless ok
+
+        {
+          saved: true,
+          entity: ent_id,
+          definition: defn.name,
+          skp_path: dest_path
         }
       end
 
@@ -410,6 +637,95 @@ module InteriorCadMcp
         { entity: ent.name, material: mat.name }
       end
 
+      # --- 2D Plan Extraction & Export ---
+
+      def cmd_extract_2d_plan(params)
+        exclude_tags = Array(params['exclude_tags'] || %w[01_ARQ_TECHO 01_ARQ_PISO 03_INT_ILUMINACION]).map(&:to_s)
+        walls = []
+        furniture = []
+        min_x = Float::INFINITY
+        min_y = Float::INFINITY
+        max_x = -Float::INFINITY
+        max_y = -Float::INFINITY
+
+        model.entities.each do |ent|
+          next unless ent.is_a?(Sketchup::Group) || ent.is_a?(Sketchup::ComponentInstance)
+          next unless ent.visible? && ent.layer.visible?
+          next if exclude_tags.include?(ent.layer.name)
+
+          bb = ent.bounds
+          next if bb.empty?
+
+          x0 = to_m(bb.min.x)
+          y0 = to_m(bb.min.y)
+          x1 = to_m(bb.max.x)
+          y1 = to_m(bb.max.y)
+          min_x = [min_x, x0].min
+          min_y = [min_y, y0].min
+          max_x = [max_x, x1].max
+          max_y = [max_y, y1].max
+
+          kind = ent.get_attribute(ATTR_DICT, 'kind')
+          is_wall = (kind == 'wall') || ent.layer.name.upcase.include?('MURO')
+
+          if is_wall
+            raw_openings = ent.get_attribute(ATTR_DICT, 'openings_json')
+            openings = raw_openings ? JSON.parse(raw_openings) : []
+            walls << {
+              name: ent.name,
+              tag: ent.layer.name,
+              x1: ent.get_attribute(ATTR_DICT, 'x1_m')&.to_f,
+              y1: ent.get_attribute(ATTR_DICT, 'y1_m')&.to_f,
+              x2: ent.get_attribute(ATTR_DICT, 'x2_m')&.to_f,
+              y2: ent.get_attribute(ATTR_DICT, 'y2_m')&.to_f,
+              thickness: ent.get_attribute(ATTR_DICT, 'thickness_m')&.to_f || 0.15,
+              bbox_2d: { min_x: x0, min_y: y0, max_x: x1, max_y: y1 },
+              openings: openings
+            }
+          else
+            # Extract actual 2D footprint corners of the entity's local bounding box transformed to world XY
+            tr = ent.transformation
+            lbb = ent.definition.bounds
+            local_corners = [
+              Geom::Point3d.new(lbb.min.x, lbb.min.y, lbb.min.z),
+              Geom::Point3d.new(lbb.max.x, lbb.min.y, lbb.min.z),
+              Geom::Point3d.new(lbb.max.x, lbb.max.y, lbb.min.z),
+              Geom::Point3d.new(lbb.min.x, lbb.max.y, lbb.min.z)
+            ]
+            world_poly = local_corners.map do |pt|
+              wp = pt.transform(tr)
+              [to_m(wp.x), to_m(wp.y)]
+            end
+
+            furniture << {
+              name: ent.name.empty? ? ent.definition.name : ent.name,
+              tag: ent.layer.name,
+              polygon_2d: world_poly,
+              bbox_2d: { min_x: x0, min_y: y0, max_x: x1, max_y: y1 },
+              width_m: (x1 - x0).round(3),
+              depth_m: (y1 - y0).round(3),
+              height_m: to_m(bb.height)
+            }
+          end
+        end
+
+        overall = if min_x.finite?
+                    {
+                      min_x: min_x, min_y: min_y, max_x: max_x, max_y: max_y,
+                      width_m: (max_x - min_x).round(3),
+                      depth_m: (max_y - min_y).round(3)
+                    }
+                  end
+
+        {
+          overall_bounds_2d: overall,
+          walls_count: walls.length,
+          furniture_count: furniture.length,
+          walls: walls,
+          furniture: furniture
+        }
+      end
+
       def cmd_create_scene_camera(params)
         scene_name = params.fetch('name').to_s
         eye_a = params.fetch('eye_m')
@@ -427,7 +743,6 @@ module InteriorCadMcp
         cam.perspective = perspective
         model.active_view.camera = cam
 
-        # Optional hide ceiling tag for top-down plan scenes
         if params['hide_tags'].is_a?(Array)
           params['hide_tags'].each do |tname|
             lyr = model.layers[tname.to_s]
@@ -435,10 +750,7 @@ module InteriorCadMcp
           end
         end
 
-        if two_point && perspective
-          # Keep architectural verticals straight by setting 2-point perspective
-          Sketchup.send_action('viewPerspective:')
-        end
+        Sketchup.send_action('viewPerspective:') if two_point && perspective
 
         existing = model.pages[scene_name]
         page = existing || model.pages.add(scene_name)
@@ -487,7 +799,16 @@ module InteriorCadMcp
       end
 
       def cmd_export_2d_dxf(params)
+        export_cad_file(params, '.dxf')
+      end
+
+      def cmd_export_dwg(params)
+        export_cad_file(params, '.dwg')
+      end
+
+      def export_cad_file(params, ext)
         out_path = params.fetch('output_path').to_s
+        out_path = "#{out_path}#{ext}" unless out_path.downcase.end_with?(ext)
         scene_name = params['scene_name']
         if scene_name && !scene_name.to_s.empty?
           page = model.pages[scene_name.to_s]
@@ -500,9 +821,9 @@ module InteriorCadMcp
 
         FileUtils.mkdir_p(File.dirname(out_path))
         ok = model.export(out_path, false)
-        raise "SketchUp failed to export DXF to #{out_path}" unless ok
+        raise "SketchUp failed to export #{ext.upcase} to #{out_path}" unless ok
 
-        { output_path: out_path, scene: scene_name }
+        { output_path: out_path, format: ext.delete_prefix('.'), scene: scene_name }
       end
 
       def cmd_delete_entity(params)

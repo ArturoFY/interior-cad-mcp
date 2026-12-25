@@ -1,4 +1,4 @@
-"""Tests for Gemini interior render prompt builder and validation."""
+"""Tests for Gemini interior render & anchor-chained relight prompt builders."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from interior_cad_mcp.gemini_render import (
     GeminiRenderer,
     RenderError,
     build_interior_render_prompt,
+    build_relight_consistency_prompt,
 )
 
 
@@ -23,6 +24,16 @@ def test_build_interior_render_prompt_includes_geometry_lock():
     assert "CRITICAL GEOMETRY LOCK" in prompt
     assert "japandi" in prompt
     assert "Piso de madera roble claro" in prompt
+
+
+def test_build_relight_consistency_prompt_locks_objects():
+    prompt = build_relight_consistency_prompt(
+        lighting_instructions="Night scene with 3000K warm LED strip behind TV panel and cove",
+        extra_instructions="Keep curtains untouched",
+    )
+    assert "STRICT VISUAL CONTINUITY" in prompt
+    assert "100% IDENTICAL" in prompt
+    assert "3000K warm LED strip" in prompt
 
 
 def test_renderer_requires_api_key(tmp_path: Path):
