@@ -126,9 +126,14 @@ def test_build_master_project_dxf_creates_model_and_paper_space_viewports(tmp_pa
         layout_name="A-01_LAMINA",
         paper_size="A3",
         preferred_scale=50,
+        owner="CLIENTE PRUEBA",
+        address="AV. PRINCIPAL 123",
+        designer="A.F.",
+        include_title_block=True,
     )
     assert out_dxf.exists()
     assert res["layout_name"] == "A-01_LAMINA"
+    assert res["include_title_block"] is True
     assert len(res["model_views"]) == 4  # Plan + Corte A-A' + Corte B-B' + Elevacion
     assert len(res["paper_viewports"]) == 4
 
@@ -138,10 +143,30 @@ def test_build_master_project_dxf_creates_model_and_paper_space_viewports(tmp_pa
     # 1 default paper-space viewport + 4 added viewports = 5 VIEWPORT entities
     vps = list(psp.query("VIEWPORT"))
     assert len(vps) == 5
-    # Verify non-plotting A-VIEWPORTS layer exists
+    # Verify non-plotting A-VIEWPORTS, SOLID black poché, and amber Membrete frame exist
     assert "A-VIEWPORTS" in doc.layers
     assert doc.layers.get("A-VIEWPORTS").dxf.plot == 0
+    assert "A-MUROS-POCHE" in doc.layers
+    msp_layers = {e.dxf.layer for e in doc.modelspace()}
+    psp_layers = {e.dxf.layer for e in psp}
+    assert {"A-MUROS", "A-MUROS-POCHE", "A-CORTES", "A-COTAS"}.issubset(msp_layers)
+    assert "A-MEMBRETE-MARCO" in psp_layers
     # Verify Model Space views are horizontally separated with zero X-overlap
     views = res["model_views"]
     for i in range(1, len(views)):
         assert views[i]["min_x"] > views[i - 1]["max_x"] + 2.0
+
+    # Also verify minimalist mode without Membrete (like Plantas_y_Corte_-_Local_hyo.pdf)
+    out_clean = tmp_path / "sala_clean_no_membrete.dxf"
+    res_clean = build_master_project_dxf(
+        plan_data=plan_data,
+        sections=sections,
+        elevations=[],
+        dxf_path=out_clean,
+        project_name="SALA JAPANDI",
+        include_title_block=False,
+    )
+    assert res_clean["include_title_block"] is False
+    doc_clean = ezdxf.readfile(str(out_clean))
+    psp_clean_layers = {e.dxf.layer for e in doc_clean.layouts.get("A-01_LAMINA")}
+    assert "A-MEMBRETE-MARCO" not in psp_clean_layers

@@ -1,14 +1,18 @@
-"""Unified single-DWG Master Architectural Sheet builder (Model Space + Paper Space Layout).
+"""Studio-Grade Single-DWG Architectural Sheet Builder (v0.5.0).
 
-Places in ONE single CAD document:
-  - Model Space (1:1 meters, Z=0):
-      1. Detailed 2D Furnished Floorplan with architectural Section Cut Lines (A-A', B-B', ...)
-      2. Architectural Section Cuts (horizontal & vertical) with cut poché + projected background
-      3. Interior Focal Elevations (TV wall, kitchen, closets, etc.)
+Matches clean Peruvian architectural presentation standards:
+  - Cut walls & slabs filled SOLID BLACK (`A-MUROS-POCHE`) in both Plans & Sections
+  - 3-tone lineweight hierarchy: Heavy Black (cut structure) -> Medium Dark (carpentry/openings)
+    -> Delicate Light Gray (loose furniture & background)
+  - 45-degree architectural oblique tick dimensions (`ARCH_METROS`, `_ARCHTICK`), 2-tier chains
+    (partial segments + overall totals) on all 4 sides of Plan and both sides of Sections
+  - Minimalist section cut lines with open directional triangles + crisp letters (A/A', B/B')
+  - Right-aligned underlined view titles (`PROYECTO - PLANTA` / `ESC 1/50`)
   - Paper Space Layout (ISO A3/A2/A1 in mm):
-      - Architectural border + Cajetín (title block)
-      - Calibrated, display-locked AutoCAD VIEWPORTs at exact architectural scales (1:25, 1:50, 1:75...)
-        framing Plan, Sections, and Elevations cleanly on one sheet ready to plot to PDF.
+      * Top full-width framed viewport: PLANTA
+      * Bottom split side-by-side framed viewports: CORTE A - A' | CORTE B - B' (+ optional Elevación)
+      * Optional Peruvian architectural horizontal Membrete (PROYECTO, DIRECCIÓN, PROPIETARIO,
+        DISEÑO, DIGIT, ESCALA, FECHA, PLANO, LÁMINA 01) with warm amber outer frame.
 """
 
 from __future__ import annotations
@@ -21,9 +25,13 @@ from typing import Any
 import ezdxf
 from ezdxf.enums import TextEntityAlignment
 
-from .autocad_client import ARCH_DIMSTYLE_NAME, _ensure_arch_standards, _wall_rect_poly
+from .autocad_client import (
+    ARCH_DIMSTYLE_NAME,
+    _ensure_arch_standards,
+    _wall_rect_poly,
+)
 
-STANDARD_SCALES = [20, 25, 40, 50, 75, 100, 125, 150, 200, 250]
+STANDARD_SCALES = [10, 20, 25, 40, 50, 75, 100, 125, 150, 200, 250]
 
 PAPER_SIZES_MM: dict[str, tuple[float, float]] = {
     "A3": (420.0, 297.0),
@@ -38,7 +46,7 @@ def pick_architectural_scale(
     vp_w_mm: float,
     vp_h_mm: float,
     preferred_scale: int | None = None,
-    padding_ratio: float = 1.15,
+    padding_ratio: float = 1.14,
 ) -> int:
     """Pick the cleanest standard architectural scale (1:S) so model_w x model_h fits inside vp_w x vp_h (mm)."""
     need_w = max(0.5, model_w_m) * padding_ratio
@@ -58,16 +66,187 @@ def pick_architectural_scale(
     return STANDARD_SCALES[-1]
 
 
+def _add_solid_poche(msp: Any, poly_pts: list[tuple[float, float]]) -> None:
+    """Fill a closed 2D polygon with SOLID BLACK architectural poché."""
+    if len(poly_pts) < 3:
+        return
+    clean = poly_pts[:-1] if poly_pts[0] == poly_pts[-1] else poly_pts
+    if len(clean) < 3:
+        return
+    h = msp.add_hatch(dxfattribs={"layer": "A-MUROS-POCHE"})
+    h.set_solid_fill(color=7)
+    h.paths.add_polyline_path(clean, is_closed=True)
+
+
+def _add_underlined_view_title(
+    space: Any,
+    right_x: float,
+    base_y: float,
+    title: str,
+    scale_label: str,
+    title_h: float,
+    scale_h: float,
+    rule_len: float,
+) -> None:
+    """Draw the signature minimalist right-aligned architectural title + horizontal rule + ESC label."""
+    t_main = space.add_text(title.upper(), height=title_h, dxfattribs={"layer": "A-TEXTO"})
+    t_main.set_placement((right_x, base_y + title_h * 0.85), align=TextEntityAlignment.BOTTOM_RIGHT)
+    space.add_line((right_x - rule_len, base_y), (right_x, base_y), dxfattribs={"layer": "A-DETALLES"})
+    t_esc = space.add_text(scale_label.upper(), height=scale_h, dxfattribs={"layer": "A-TEXTO"})
+    t_esc.set_placement((right_x, base_y - scale_h * 1.35), align=TextEntityAlignment.BOTTOM_RIGHT)
+
+
+def _dedupe_sorted_breaks(vals: list[float], tol: float = 0.04) -> list[float]:
+    if not vals:
+        return []
+    s = sorted(vals)
+    out = [s[0]]
+    for v in s[1:]:
+        if v - out[-1] >= tol:
+            out.append(v)
+    return out
+
+
+def _add_double_dim_chain_horizontal(
+    msp: Any,
+    breaks: list[float],
+    ref_y: float,
+    inner_offset: float,
+    outer_offset: float,
+) -> int:
+    """Add 2-tier horizontal exterior dimensions: inner partial chain + outer total span."""
+    pts = _dedupe_sorted_breaks(breaks)
+    if len(pts) < 2:
+        return 0
+    count = 0
+    if len(pts) > 2:
+        for a, b in zip(pts[:-1], pts[1:]):
+            d = msp.add_aligned_dim(
+                p1=(a, ref_y),
+                p2=(b, ref_y),
+                distance=inner_offset,
+                dimstyle=ARCH_DIMSTYLE_NAME,
+                dxfattribs={"layer": "A-COTAS"},
+            )
+            d.render()
+            count += 1
+    d_tot = msp.add_aligned_dim(
+        p1=(pts[0], ref_y),
+        p2=(pts[-1], ref_y),
+        distance=outer_offset,
+        dimstyle=ARCH_DIMSTYLE_NAME,
+        dxfattribs={"layer": "A-COTAS"},
+    )
+    d_tot.render()
+    return count + 1
+
+
+def _add_double_dim_chain_vertical(
+    msp: Any,
+    breaks: list[float],
+    ref_x: float,
+    inner_offset: float,
+    outer_offset: float,
+) -> int:
+    """Add 2-tier vertical exterior dimensions: inner partial chain + outer total span."""
+    pts = _dedupe_sorted_breaks(breaks)
+    if len(pts) < 2:
+        return 0
+    count = 0
+    if len(pts) > 2:
+        for a, b in zip(pts[:-1], pts[1:]):
+            d = msp.add_aligned_dim(
+                p1=(ref_x, a),
+                p2=(ref_x, b),
+                distance=inner_offset,
+                dimstyle=ARCH_DIMSTYLE_NAME,
+                dxfattribs={"layer": "A-COTAS"},
+            )
+            d.render()
+            count += 1
+    d_tot = msp.add_aligned_dim(
+        p1=(ref_x, pts[0]),
+        p2=(ref_x, pts[-1]),
+        distance=outer_offset,
+        dimstyle=ARCH_DIMSTYLE_NAME,
+        dxfattribs={"layer": "A-COTAS"},
+    )
+    d_tot.render()
+    return count + 1
+
+
+def _draw_minimalist_section_line(
+    msp: Any,
+    min_x: float,
+    min_y: float,
+    max_x: float,
+    max_y: float,
+    sec: dict[str, Any],
+) -> None:
+    """Draw minimalist architectural section line with open triangle pointer + crisp letter (A/A', B/B')."""
+    orientation = str(sec.get("orientation", "horizontal")).lower()
+    look_dir = str(sec.get("look_direction", "north" if orientation == "horizontal" else "east")).lower()
+    cut_c = float(
+        sec.get(
+            "cut_coord_m",
+            (min_y + max_y) / 2.0 if orientation == "horizontal" else (min_x + max_x) / 2.0,
+        )
+    )
+    raw_lbl = str(sec.get("label") or ("A-A'" if orientation == "horizontal" else "B-B'"))
+    parts = [p.strip() for p in raw_lbl.split("-") if p.strip()]
+    lbl_start = parts[0] if parts else "A"
+    lbl_end = parts[1] if len(parts) > 1 else f"{lbl_start}'"
+
+    ext = 0.95  # Extend cleanly past both exterior dimension chains
+    tri_h = 0.14
+    tri_w = 0.14
+
+    if orientation == "horizontal":
+        x0 = min_x - ext
+        x1 = max_x + ext
+        msp.add_line((x0, cut_c), (x1, cut_c), dxfattribs={"layer": "A-CORTES"})
+        sign = 1.0 if look_dir == "north" else -1.0
+        for tx, txt in ((x0 - 0.12, lbl_start), (x1 + 0.12, lbl_end)):
+            # Open triangle pointing toward viewing side (north = up, south = down)
+            base_y = cut_c + 0.05 * sign
+            tri = [
+                (tx - tri_w / 2.0, base_y),
+                (tx + tri_w / 2.0, base_y),
+                (tx, base_y + tri_h * sign),
+                (tx - tri_w / 2.0, base_y),
+            ]
+            msp.add_lwpolyline(tri, dxfattribs={"layer": "A-CORTES"})
+            t = msp.add_text(txt, height=0.14, dxfattribs={"layer": "A-TEXTO"})
+            t.set_placement((tx, cut_c - 0.13 * sign), align=TextEntityAlignment.MIDDLE_CENTER)
+    else:
+        y0 = min_y - ext
+        y1 = max_y + ext
+        msp.add_line((cut_c, y0), (cut_c, y1), dxfattribs={"layer": "A-CORTES"})
+        sign = 1.0 if look_dir == "east" else -1.0
+        for ty, txt in ((y1 + 0.12, lbl_start), (y0 - 0.12, lbl_end)):
+            # Open triangle pointing toward viewing side (east = right, west = left)
+            base_x = cut_c + 0.06 * sign
+            tri = [
+                (base_x, ty - tri_w / 2.0),
+                (base_x, ty + tri_w / 2.0),
+                (base_x + tri_h * sign, ty),
+                (base_x, ty - tri_w / 2.0),
+            ]
+            msp.add_lwpolyline(tri, dxfattribs={"layer": "A-CORTES"})
+            t = msp.add_text(txt, height=0.14, dxfattribs={"layer": "A-TEXTO"})
+            t.set_placement((cut_c - 0.14 * sign, ty), align=TextEntityAlignment.MIDDLE_CENTER)
+
+
 def _draw_plan_in_modelspace(
     msp: Any,
     plan_data: dict[str, Any],
-    room_title: str,
-    subtitle: str,
+    room_name: str,
+    floor_finish_note: str,
     sections: list[dict[str, Any]],
-    include_wall_hatch: bool = True,
-    include_furniture_labels: bool = True,
+    include_wall_poche: bool = True,
+    include_furniture_labels: bool = False,
 ) -> dict[str, Any]:
-    """Draw the detailed 2D floorplan + section cut lines at origin in Model Space and return its full bbox."""
+    """Draw the studio-grade flat 2D floorplan with SOLID black walls, soft gray furniture, and 2-tier dims."""
     walls = plan_data.get("walls") or []
     furniture = plan_data.get("furniture") or []
     overall = plan_data.get("overall_bounds_2d") or {
@@ -76,6 +255,15 @@ def _draw_plan_in_modelspace(
         "max_x": 4.0,
         "max_y": 3.5,
     }
+    min_x = float(overall["min_x"])
+    min_y = float(overall["min_y"])
+    max_x = float(overall["max_x"])
+    max_y = float(overall["max_y"])
+
+    top_breaks = [min_x, max_x]
+    bot_breaks = [min_x, max_x]
+    left_breaks = [min_y, max_y]
+    right_breaks = [min_y, max_y]
 
     wall_segments = 0
     openings_drawn = 0
@@ -95,6 +283,21 @@ def _draw_plan_in_modelspace(
             ux, uy = dx / length, dy / length
             nx, ny = -uy, ux
 
+            is_horiz = abs(dy) < 0.05
+            is_vert = abs(dx) < 0.05
+
+            # Register wall thickness breakpoints on perimeter chains
+            if is_horiz:
+                if abs(y1 - max_y) <= thickness + 0.1:
+                    top_breaks.extend([min(x1, x2) + thickness, max(x1, x2) - thickness])
+                if abs(y1 - min_y) <= thickness + 0.1:
+                    bot_breaks.extend([min(x1, x2) + thickness, max(x1, x2) - thickness])
+            elif is_vert:
+                if abs(x1 - min_x) <= thickness + 0.1:
+                    left_breaks.extend([min(y1, y2), max(y1, y2)])
+                if abs(x1 - max_x) <= thickness + 0.1:
+                    right_breaks.extend([min(y1, y2), max(y1, y2)])
+
             openings = sorted(
                 w.get("openings") or [],
                 key=lambda o: float(o.get("offset_m", 0.0)),
@@ -106,18 +309,30 @@ def _draw_plan_in_modelspace(
                 if o_start - cursor > 0.01:
                     poly = _wall_rect_poly(x1, y1, ux, uy, nx, ny, cursor, o_start, half_t)
                     msp.add_lwpolyline(poly, dxfattribs={"layer": "A-MUROS"})
-                    if include_wall_hatch:
-                        h = msp.add_hatch(dxfattribs={"layer": "A-HATCH"})
-                        h.set_pattern_fill("ANSI31", scale=0.04)
-                        h.paths.add_polyline_path(poly[:-1], is_closed=True)
+                    if include_wall_poche:
+                        _add_solid_poche(msp, poly)
                     wall_segments += 1
+
+                # Record opening breaks on nearest perimeter dimension chain
+                if is_horiz:
+                    ox0, ox1 = x1 + ux * o_start, x1 + ux * o_end
+                    if abs(y1 - max_y) < abs(y1 - min_y):
+                        top_breaks.extend([ox0, ox1])
+                    else:
+                        bot_breaks.extend([ox0, ox1])
+                elif is_vert:
+                    oy0, oy1 = y1 + uy * o_start, y1 + uy * o_end
+                    if abs(x1 - min_x) < abs(x1 - max_x):
+                        left_breaks.extend([oy0, oy1])
+                    else:
+                        right_breaks.extend([oy0, oy1])
 
                 o_kind = op.get("kind", "door")
                 o_width = max(0.05, o_end - o_start)
                 if o_kind == "window":
                     w_poly = _wall_rect_poly(x1, y1, ux, uy, nx, ny, o_start, o_end, half_t)
                     msp.add_lwpolyline(w_poly, dxfattribs={"layer": "A-PUERTAS-VENTANAS"})
-                    for off in (-half_t * 0.25, half_t * 0.25):
+                    for off in (-half_t * 0.22, half_t * 0.22):
                         p_a = (x1 + ux * o_start + nx * off, y1 + uy * o_start + ny * off)
                         p_b = (x1 + ux * o_end + nx * off, y1 + uy * o_end + ny * off)
                         msp.add_line(p_a, p_b, dxfattribs={"layer": "A-PUERTAS-VENTANAS"})
@@ -139,10 +354,8 @@ def _draw_plan_in_modelspace(
             if length - cursor > 0.01:
                 poly = _wall_rect_poly(x1, y1, ux, uy, nx, ny, cursor, length, half_t)
                 msp.add_lwpolyline(poly, dxfattribs={"layer": "A-MUROS"})
-                if include_wall_hatch:
-                    h = msp.add_hatch(dxfattribs={"layer": "A-HATCH"})
-                    h.set_pattern_fill("ANSI31", scale=0.04)
-                    h.paths.add_polyline_path(poly[:-1], is_closed=True)
+                if include_wall_poche:
+                    _add_solid_poche(msp, poly)
                 wall_segments += 1
         elif w.get("segments_2d"):
             for seg in w["segments_2d"]:
@@ -160,14 +373,16 @@ def _draw_plan_in_modelspace(
                 (bb["min_x"], bb["min_y"]),
             ]
             msp.add_lwpolyline(poly, dxfattribs={"layer": "A-MUROS"})
+            if include_wall_poche:
+                _add_solid_poche(msp, poly)
             wall_segments += 1
 
-    # Furniture with real projected detail edges
+    # Furniture in delicate light gray (A-MOBILIARIO) vs medium dark custom carpentry (A-CARPINTERIA)
     furniture_drawn = 0
     for item in furniture:
         tag = str(item.get("tag", "")).upper()
         name_up = str(item.get("name", "")).upper()
-        if "CARPINT" in tag or "TV" in name_up or "LISTON" in name_up:
+        if "CARPINT" in tag or "TV" in name_up or "LISTON" in name_up or "LIBRERO" in name_up or "CLOSET" in name_up:
             layer = "A-CARPINTERIA"
         elif "ILUM" in tag or "LAMPARA" in name_up:
             layer = "A-ILUMINACION"
@@ -212,64 +427,42 @@ def _draw_plan_in_modelspace(
             w_m = float(item.get("width_m") or 0.5)
             d_m = float(item.get("depth_m") or 0.5)
             skip_label = (
-                "ALFOMBRA" in name_up
-                or "ZOCALO" in name_up
-                or "FOSEADO" in name_up
-                or "COJIN" in name_up
-                or "MANIJA" in name_up
-                or min(w_m, d_m) < 0.25
+                "ALFOMBRA" in name_up or "ZOCALO" in name_up or "FOSEADO" in name_up or min(w_m, d_m) < 0.30
             )
-            if not skip_label and max(w_m, d_m) >= 0.45:
-                short_name = str(item.get("name") or "").replace("_", " ").strip()[:18].upper()
+            if not skip_label and max(w_m, d_m) >= 0.50:
+                short_name = str(item.get("name") or "").replace("_", " ").strip()[:16].upper()
                 if short_name:
-                    txt_h = round(min(0.072, max(0.045, min(w_m, d_m) * 0.11)), 3)
+                    txt_h = round(min(0.065, max(0.042, min(w_m, d_m) * 0.10)), 3)
                     t = msp.add_text(short_name, height=txt_h, dxfattribs={"layer": "A-TEXTO"})
                     t.set_placement((cx, cy), align=TextEntityAlignment.MIDDLE_CENTER)
 
-    # Architectural Section Cut Lines on the Floorplan (A-A' horizontal, B-B' vertical, etc.)
-    min_x = float(overall["min_x"])
-    min_y = float(overall["min_y"])
-    max_x = float(overall["max_x"])
-    max_y = float(overall["max_y"])
+    # Clean architectural room label + tiny floor finish subtitle in center of space
     mid_x = (min_x + max_x) / 2.0
+    mid_y = (min_y + max_y) / 2.0
+    t_room = msp.add_text(room_name.upper(), height=0.11, dxfattribs={"layer": "A-TEXTO"})
+    t_room.set_placement((mid_x, mid_y + 0.04), align=TextEntityAlignment.MIDDLE_CENTER)
+    if floor_finish_note:
+        t_fin = msp.add_text(floor_finish_note, height=0.048, dxfattribs={"layer": "A-COTAS"})
+        t_fin.set_placement((mid_x, mid_y - 0.09), align=TextEntityAlignment.MIDDLE_CENTER)
 
+    # Minimalist section cut lines (open triangle + crisp letter)
     for sec in sections:
-        _draw_section_cut_line_on_plan(msp, min_x, min_y, max_x, max_y, sec)
+        _draw_minimalist_section_line(msp, min_x, min_y, max_x, max_y, sec)
 
-    # Exterior dimensions outside walls (offset 0.48 m so cut bubbles at 0.85 m never collide)
-    d_top = msp.add_aligned_dim(
-        p1=(min_x, max_y),
-        p2=(max_x, max_y),
-        distance=0.45,
-        dimstyle=ARCH_DIMSTYLE_NAME,
-        dxfattribs={"layer": "A-COTAS"},
-    )
-    d_top.render()
+    # 2-tier architectural exterior dimension chains on ALL 4 SIDES (partial inner + total outer)
+    dims_count = 0
+    dims_count += _add_double_dim_chain_horizontal(msp, top_breaks, max_y, inner_offset=0.32, outer_offset=0.64)
+    dims_count += _add_double_dim_chain_horizontal(msp, bot_breaks, min_y, inner_offset=-0.32, outer_offset=-0.64)
+    dims_count += _add_double_dim_chain_vertical(msp, left_breaks, min_x, inner_offset=0.32, outer_offset=0.64)
+    dims_count += _add_double_dim_chain_vertical(msp, right_breaks, max_x, inner_offset=-0.32, outer_offset=-0.64)
 
-    d_left = msp.add_aligned_dim(
-        p1=(min_x, min_y),
-        p2=(min_x, max_y),
-        distance=0.45,
-        dimstyle=ARCH_DIMSTYLE_NAME,
-        dxfattribs={"layer": "A-COTAS"},
-    )
-    d_left.render()
-
-    # Clean title below plan (leaving room for any vertical cut bubble)
-    title_y = min_y - 1.10
-    t_main = msp.add_text(room_title.upper(), height=0.14, dxfattribs={"layer": "A-TEXTO"})
-    t_main.set_placement((mid_x, title_y), align=TextEntityAlignment.MIDDLE_CENTER)
-    t_sub = msp.add_text(subtitle.upper(), height=0.08, dxfattribs={"layer": "A-TEXTO"})
-    t_sub.set_placement((mid_x, title_y - 0.22), align=TextEntityAlignment.MIDDLE_CENTER)
-
-    # Full visual extents including cut bubbles, dims, and title
-    full_min_x = min_x - 1.10
-    full_max_x = max_x + 1.10
-    full_min_y = title_y - 0.40
-    full_max_y = max_y + 1.10
+    full_min_x = min_x - 1.25
+    full_max_x = max_x + 1.25
+    full_min_y = min_y - 1.25
+    full_max_y = max_y + 1.25
 
     return {
-        "name": room_title,
+        "name": f"{room_name} - PLANTA",
         "kind": "plan",
         "min_x": round(full_min_x, 3),
         "min_y": round(full_min_y, 3),
@@ -282,66 +475,8 @@ def _draw_plan_in_modelspace(
         "openings": openings_drawn,
         "furniture": furniture_drawn,
         "detail_segments": detail_segments,
+        "dimensions": dims_count,
     }
-
-
-def _draw_section_cut_line_on_plan(
-    msp: Any,
-    min_x: float,
-    min_y: float,
-    max_x: float,
-    max_y: float,
-    sec: dict[str, Any],
-) -> None:
-    """Draw architectural dash-dot section cut line with end bubbles and look-direction arrows."""
-    orientation = str(sec.get("orientation", "horizontal")).lower()
-    look_dir = str(sec.get("look_direction", "north" if orientation == "horizontal" else "east")).lower()
-    cut_c = float(sec.get("cut_coord_m", (min_y + max_y) / 2.0 if orientation == "horizontal" else (min_x + max_x) / 2.0))
-    raw_lbl = str(sec.get("label") or ("A-A'" if orientation == "horizontal" else "B-B'"))
-    parts = [p.strip() for p in raw_lbl.split("-") if p.strip()]
-    lbl_start = parts[0] if parts else "A"
-    lbl_end = parts[1] if len(parts) > 1 else f"{lbl_start}'"
-
-    ext = 0.72
-    bubble_r = 0.16
-    arrow_len = 0.24
-
-    if orientation == "horizontal":
-        x0 = min_x - ext
-        x1 = max_x + ext
-        msp.add_line((x0, cut_c), (x1, cut_c), dxfattribs={"layer": "A-EJES", "linetype": "DASHDOT"})
-        dy = arrow_len if look_dir == "north" else -arrow_len
-        for bx, txt in ((x0 - bubble_r, lbl_start), (x1 + bubble_r, lbl_end)):
-            msp.add_circle((bx, cut_c), radius=bubble_r, dxfattribs={"layer": "A-DETALLES"})
-            t = msp.add_text(txt, height=0.11, dxfattribs={"layer": "A-TEXTO"})
-            t.set_placement((bx, cut_c), align=TextEntityAlignment.MIDDLE_CENTER)
-        # Direction ticks at ends pointing toward viewing side
-        for ax in (x0, x1):
-            msp.add_line((ax, cut_c), (ax, cut_c + dy), dxfattribs={"layer": "A-DETALLES"})
-            # Small arrowhead
-            tip_y = cut_c + dy
-            sign = 1.0 if dy > 0 else -1.0
-            msp.add_lwpolyline(
-                [(ax - 0.07, tip_y - 0.10 * sign), (ax, tip_y), (ax + 0.07, tip_y - 0.10 * sign)],
-                dxfattribs={"layer": "A-DETALLES"},
-            )
-    else:
-        y0 = min_y - ext
-        y1 = max_y + ext
-        msp.add_line((cut_c, y0), (cut_c, y1), dxfattribs={"layer": "A-EJES", "linetype": "DASHDOT"})
-        dx = arrow_len if look_dir == "east" else -arrow_len
-        for by, txt in ((y1 + bubble_r, lbl_start), (y0 - bubble_r, lbl_end)):
-            msp.add_circle((cut_c, by), radius=bubble_r, dxfattribs={"layer": "A-DETALLES"})
-            t = msp.add_text(txt, height=0.11, dxfattribs={"layer": "A-TEXTO"})
-            t.set_placement((cut_c, by), align=TextEntityAlignment.MIDDLE_CENTER)
-        for ay in (y0, y1):
-            msp.add_line((cut_c, ay), (cut_c + dx, ay), dxfattribs={"layer": "A-DETALLES"})
-            tip_x = cut_c + dx
-            sign = 1.0 if dx > 0 else -1.0
-            msp.add_lwpolyline(
-                [(tip_x - 0.10 * sign, ay - 0.07), (tip_x, ay), (tip_x - 0.10 * sign, ay + 0.07)],
-                dxfattribs={"layer": "A-DETALLES"},
-            )
 
 
 def _draw_section_or_elevation_in_modelspace(
@@ -350,10 +485,9 @@ def _draw_section_or_elevation_in_modelspace(
     origin_x: float,
     origin_y: float,
     title: str,
-    subtitle: str,
     is_section: bool = True,
 ) -> dict[str, Any]:
-    """Draw a flat 2D architectural section or elevation at (origin_x, origin_y) in Model Space."""
+    """Draw a studio-grade section/elevation with SOLID BLACK cut slabs/walls, soft gray background, and 2-tier height dims."""
     items = view_data.get("items") or []
     overall = view_data.get("overall_bounds_2d") or {
         "min_u": 0.0,
@@ -362,7 +496,14 @@ def _draw_section_or_elevation_in_modelspace(
         "max_v": 2.6,
     }
 
+    min_u = origin_x + float(overall["min_u"])
+    max_u = origin_x + float(overall["max_u"])
+    min_v = origin_y + float(overall["min_v"])
+    max_v = origin_y + float(overall["max_v"])
+
     segments_drawn = 0
+    v_breaks = [min_v, origin_y, max_v]
+
     for item in items:
         tag = str(item.get("tag", "")).upper()
         name_up = str(item.get("name", "")).upper()
@@ -372,7 +513,7 @@ def _draw_section_or_elevation_in_modelspace(
             layer = "A-MUROS"
         elif "VANO" in tag or "PUERTA" in tag or "VENTANA" in tag:
             layer = "A-PUERTAS-VENTANAS"
-        elif "CARPINT" in tag or "TV" in name_up or "LISTON" in name_up:
+        elif "CARPINT" in tag or "TV" in name_up or "LISTON" in name_up or "LIBRERO" in name_up:
             layer = "A-CARPINTERIA"
         elif "ILUM" in tag or "LAMPARA" in name_up:
             layer = "A-ILUMINACION"
@@ -388,7 +529,7 @@ def _draw_section_or_elevation_in_modelspace(
                 )
                 segments_drawn += 1
 
-        # Add subtle poché hatch to sliced structural walls/slabs in sections
+        # SOLID BLACK poché on sliced structural walls, floor slabs, and ceiling slabs
         if is_section and is_cut and item.get("bbox_2d"):
             bb = item["bbox_2d"]
             u0 = origin_x + float(bb["min_u"])
@@ -396,63 +537,29 @@ def _draw_section_or_elevation_in_modelspace(
             v0 = origin_y + float(bb["min_v"])
             v1 = origin_y + float(bb["max_v"])
             if (u1 - u0) >= 0.05 and (v1 - v0) >= 0.05:
-                # Only hatch thin cut sections (walls <= 0.35m wide OR slabs <= 0.35m high)
-                if (u1 - u0) <= 0.35 or (v1 - v0) <= 0.35:
-                    h = msp.add_hatch(dxfattribs={"layer": "A-HATCH"})
-                    h.set_pattern_fill("ANSI31", scale=0.04)
-                    h.paths.add_polyline_path(
-                        [(u0, v0), (u1, v0), (u1, v1), (u0, v1)],
-                        is_closed=True,
-                    )
+                if (u1 - u0) <= 0.35 or (v1 - v0) <= 0.45:
+                    _add_solid_poche(msp, [(u0, v0), (u1, v0), (u1, v1), (u0, v1)])
+                    v_breaks.extend([v0, v1])
 
-    min_u = origin_x + float(overall["min_u"])
-    max_u = origin_x + float(overall["max_u"])
-    min_v = origin_y + float(overall["min_v"])
-    max_v = origin_y + float(overall["max_v"])
-    mid_u = (min_u + max_u) / 2.0
+    # Add solid floor slab poché (0.15 m below N.P.T.) if model didn't include a cut floor slab
+    if is_section and min_v >= origin_y - 0.02:
+        slab_bot = origin_y - 0.15
+        _add_solid_poche(msp, [(min_u, slab_bot), (max_u, slab_bot), (max_u, origin_y), (min_u, origin_y)])
+        msp.add_lwpolyline(
+            [(min_u, slab_bot), (max_u, slab_bot), (max_u, origin_y), (min_u, origin_y), (min_u, slab_bot)],
+            dxfattribs={"layer": "A-MUROS"},
+        )
+        min_v = slab_bot
+        v_breaks.append(slab_bot)
 
-    # Finished floor baseline (N.P.T. ±0.00)
-    floor_y = origin_y
-    msp.add_line((min_u - 0.35, floor_y), (max_u + 0.35, floor_y), dxfattribs={"layer": "A-EJES"})
-    t_npt = msp.add_text("N.P.T. ±0.00", height=0.075, dxfattribs={"layer": "A-TEXTO"})
-    t_npt.set_placement((max_u + 0.42, floor_y + 0.04), align=TextEntityAlignment.MIDDLE_LEFT)
+    # 2-tier vertical architectural height chains on LEFT & RIGHT (like Plantas_y_Corte_-_Local_hyo.pdf)
+    _add_double_dim_chain_vertical(msp, v_breaks, min_u, inner_offset=0.30, outer_offset=0.62)
+    _add_double_dim_chain_vertical(msp, v_breaks, max_u, inner_offset=-0.30, outer_offset=-0.62)
 
-    # Ceiling reference mark if room height is visible
-    clear_h = max_v - floor_y
-    if clear_h >= 2.0:
-        ncr_val = round(clear_h, 2)
-        t_ncr = msp.add_text(f"N.T.T. +{ncr_val:.2f}", height=0.07, dxfattribs={"layer": "A-TEXTO"})
-        t_ncr.set_placement((max_u + 0.42, max_v - 0.04), align=TextEntityAlignment.MIDDLE_LEFT)
-
-    # Exterior dimensions (width above, total height left)
-    d_top = msp.add_aligned_dim(
-        p1=(min_u, max_v),
-        p2=(max_u, max_v),
-        distance=0.40,
-        dimstyle=ARCH_DIMSTYLE_NAME,
-        dxfattribs={"layer": "A-COTAS"},
-    )
-    d_top.render()
-
-    d_left = msp.add_aligned_dim(
-        p1=(min_u, floor_y),
-        p2=(min_u, max_v),
-        distance=0.40,
-        dimstyle=ARCH_DIMSTYLE_NAME,
-        dxfattribs={"layer": "A-COTAS"},
-    )
-    d_left.render()
-
-    title_y = min_v - 0.48
-    t_main = msp.add_text(title.upper(), height=0.13, dxfattribs={"layer": "A-TEXTO"})
-    t_main.set_placement((mid_u, title_y), align=TextEntityAlignment.MIDDLE_CENTER)
-    t_sub = msp.add_text(subtitle.upper(), height=0.075, dxfattribs={"layer": "A-TEXTO"})
-    t_sub.set_placement((mid_u, title_y - 0.20), align=TextEntityAlignment.MIDDLE_CENTER)
-
-    full_min_x = min_u - 0.85
-    full_max_x = max_u + 1.35
-    full_min_y = title_y - 0.35
-    full_max_y = max_v + 0.80
+    full_min_x = min_u - 0.95
+    full_max_x = max_u + 0.95
+    full_min_y = min_v - 0.35
+    full_max_y = max_v + 0.40
 
     return {
         "name": title,
@@ -468,41 +575,136 @@ def _draw_section_or_elevation_in_modelspace(
     }
 
 
+def _draw_peruvian_studio_membrete(
+    psp: Any,
+    x0: float,
+    y0: float,
+    width: float,
+    height: float,
+    project_name: str,
+    address: str,
+    owner: str,
+    designer: str,
+    drafter: str,
+    scale_text: str,
+    date_str: str,
+    sheet_title: str,
+    sheet_code: str,
+) -> None:
+    """Draw the exact Peruvian architectural horizontal Membrete (from Plano_Segu_-_Evac.pdf) in Paper Space mm."""
+    x1 = x0 + width
+    y1 = y0 + height
+
+    # Outer warm ochre/amber frame + thin crisp black inner frame
+    psp.add_lwpolyline([(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)], dxfattribs={"layer": "A-MEMBRETE-MARCO"})
+    pad = 0.9
+    ix0, iy0, ix1, iy1 = x0 + pad, y0 + pad, x1 - pad, y1 - pad
+    psp.add_lwpolyline([(ix0, iy0), (ix1, iy0), (ix1, iy1), (ix0, iy1), (ix0, iy0)], dxfattribs={"layer": "A-DETALLES"})
+
+    # Vertical split: Left 42% (PROYECTO / DIRECCIÓN) | Right 58% (PROPIETARIO + 3 sub-columns)
+    split_x = ix0 + (ix1 - ix0) * 0.42
+    psp.add_line((split_x, iy0), (split_x, iy1), dxfattribs={"layer": "A-DETALLES"})
+
+    # Left block: PROYECTO & DIRECCIÓN
+    lbl_h = 1.65
+    val_h = 2.55
+    t_p_lbl = psp.add_text("PROYECTO :", height=lbl_h, dxfattribs={"layer": "A-TEXTO"})
+    t_p_lbl.set_placement((ix0 + 2.0, iy1 - 2.6), align=TextEntityAlignment.TOP_LEFT)
+    t_p_val = psp.add_text(project_name.upper()[:34], height=val_h, dxfattribs={"layer": "A-TEXTO"})
+    t_p_val.set_placement(((ix0 + split_x) / 2.0, iy0 + (iy1 - iy0) * 0.57), align=TextEntityAlignment.MIDDLE_CENTER)
+
+    t_d_lbl = psp.add_text("DIRECCION :", height=lbl_h, dxfattribs={"layer": "A-TEXTO"})
+    t_d_lbl.set_placement((ix0 + 2.0, iy0 + (iy1 - iy0) * 0.42), align=TextEntityAlignment.TOP_LEFT)
+    t_d_val = psp.add_text((address or "-").upper()[:36], height=2.2, dxfattribs={"layer": "A-TEXTO"})
+    t_d_val.set_placement(((ix0 + split_x) / 2.0, iy0 + (iy1 - iy0) * 0.18), align=TextEntityAlignment.MIDDLE_CENTER)
+
+    # Right block top band (27% height): PROPIETARIO
+    prop_y = iy1 - (iy1 - iy0) * 0.27
+    psp.add_line((split_x, prop_y), (ix1, prop_y), dxfattribs={"layer": "A-DETALLES"})
+    t_o_lbl = psp.add_text("PROPIETARIO :", height=lbl_h, dxfattribs={"layer": "A-TEXTO"})
+    t_o_lbl.set_placement((split_x + 2.0, (prop_y + iy1) / 2.0), align=TextEntityAlignment.MIDDLE_LEFT)
+    t_o_val = psp.add_text((owner or "-").upper()[:34], height=2.3, dxfattribs={"layer": "A-TEXTO"})
+    t_o_val.set_placement((split_x + (ix1 - split_x) * 0.60, (prop_y + iy1) / 2.0), align=TextEntityAlignment.MIDDLE_CENTER)
+
+    # Right bottom band split into 3 columns: Meta (28%) | PLANO (52%) | LAMINA (20%)
+    rw = ix1 - split_x
+    col1_x = split_x + rw * 0.28
+    col2_x = split_x + rw * 0.80
+    psp.add_line((col1_x, iy0), (col1_x, prop_y), dxfattribs={"layer": "A-DETALLES"})
+    psp.add_line((col2_x, iy0), (col2_x, prop_y), dxfattribs={"layer": "A-DETALLES"})
+
+    # Column 1: 4 stacked rows (DISEÑO, DIGIT, ESCALA, FECHA)
+    bh = prop_y - iy0
+    row_h = bh / 4.0
+    meta_rows = [
+        ("DISENO :", designer),
+        ("DIGIT :", drafter),
+        ("ESCALA :", scale_text),
+        ("FECHA :", date_str),
+    ]
+    for idx, (k, v) in enumerate(meta_rows):
+        ry_top = prop_y - idx * row_h
+        ry_bot = ry_top - row_h
+        if idx > 0:
+            psp.add_line((split_x, ry_top), (col1_x, ry_top), dxfattribs={"layer": "A-DETALLES"})
+        tk = psp.add_text(k, height=1.55, dxfattribs={"layer": "A-TEXTO"})
+        tk.set_placement((split_x + 1.5, (ry_top + ry_bot) / 2.0), align=TextEntityAlignment.MIDDLE_LEFT)
+        tv = psp.add_text((v or "").upper()[:14], height=1.85, dxfattribs={"layer": "A-TEXTO"})
+        tv.set_placement((col1_x - 1.5, (ry_top + ry_bot) / 2.0), align=TextEntityAlignment.MIDDLE_RIGHT)
+
+    # Column 2: PLANO
+    t_pl_lbl = psp.add_text("PLANO :", height=lbl_h, dxfattribs={"layer": "A-TEXTO"})
+    t_pl_lbl.set_placement((col1_x + 2.0, prop_y - 2.2), align=TextEntityAlignment.TOP_LEFT)
+    t_pl_val = psp.add_text(sheet_title.upper()[:30], height=2.25, dxfattribs={"layer": "A-TEXTO"})
+    t_pl_val.set_placement(((col1_x + col2_x) / 2.0, (iy0 + prop_y) / 2.0 - 1.5), align=TextEntityAlignment.MIDDLE_CENTER)
+
+    # Column 3: LAMINA + Huge Sheet Code (e.g. 01 / A-01)
+    t_la_lbl = psp.add_text("LAMINA", height=lbl_h, dxfattribs={"layer": "A-TEXTO"})
+    t_la_lbl.set_placement(((col2_x + ix1) / 2.0, prop_y - 2.2), align=TextEntityAlignment.TOP_CENTER)
+    t_la_val = psp.add_text(sheet_code.upper()[:6], height=7.2, dxfattribs={"layer": "A-TEXTO"})
+    t_la_val.set_placement(((col2_x + ix1) / 2.0, iy0 + bh * 0.42), align=TextEntityAlignment.MIDDLE_CENTER)
+
+
 def build_master_project_dxf(
     plan_data: dict[str, Any],
     sections: list[dict[str, Any]],
     elevations: list[dict[str, Any]],
     dxf_path: Path,
-    project_name: str = "PROYECTO DE DISENO INTERIOR",
-    sheet_title: str = "PLANTA AMOBLADA, CORTES Y ELEVACION",
-    sheet_code: str = "A-01",
+    project_name: str = "DISENO INTERIOR",
+    sheet_title: str = "PLANTA AMOBLADA Y CORTES",
+    sheet_code: str = "01",
     layout_name: str = "A-01_LAMINA",
     paper_size: str = "A3",
     preferred_scale: int | None = 50,
-    designer: str = "ARQUITECTURA E INTERIORISMO",
+    designer: str = "",
+    drafter: str = "",
+    owner: str = "",
+    address: str = "",
+    floor_finish_note: str = "Piso laminado / porcelanato",
+    include_title_block: bool = True,
     include_wall_hatch: bool = True,
-    include_furniture_labels: bool = True,
+    include_furniture_labels: bool = False,
 ) -> dict[str, Any]:
-    """Build ONE unified CAD document with Model Space (Plan + Cuts + Elevations) & Paper Space Layout (Viewports + Cajetín)."""
+    """Build ONE unified Studio-Grade CAD document (Model Space + Paper Space Layout A3/A2/A1)."""
     dxf_path.parent.mkdir(parents=True, exist_ok=True)
     doc = ezdxf.new("R2018", setup=True)
     _ensure_arch_standards(doc)
 
-    # Non-plotting layer for Paper Space viewports so viewport frames stay invisible on PDF plot
+    # Non-plotting layer for AutoCAD viewport clipping windows
     if "A-VIEWPORTS" not in doc.layers:
         vp_lyr = doc.layers.add("A-VIEWPORTS", color=8)
         vp_lyr.dxf.plot = 0
 
     msp = doc.modelspace()
 
-    # 1. Populate Model Space cleanly with generous spacing (6.0 m gaps) so viewports never overlap adjacent views
+    # 1. Populate Model Space (1:1 meters, Z=0) with generous 6.0 m spacing between views
     plan_box = _draw_plan_in_modelspace(
         msp=msp,
         plan_data=plan_data,
-        room_title=f"PLANTA DE DISTRIBUCION - {project_name}",
-        subtitle="COTAS EN METROS",
+        room_name=project_name,
+        floor_finish_note=floor_finish_note,
         sections=sections,
-        include_wall_hatch=include_wall_hatch,
+        include_wall_poche=include_wall_hatch,
         include_furniture_labels=include_furniture_labels,
     )
 
@@ -511,14 +713,12 @@ def build_master_project_dxf(
 
     for idx, sec in enumerate(sections, start=1):
         lbl = str(sec.get("label") or f"S{idx}")
-        look = str(sec.get("look_direction", "")).upper()
         box = _draw_section_or_elevation_in_modelspace(
             msp=msp,
             view_data=sec,
             origin_x=cursor_x,
             origin_y=0.0,
-            title=f"CORTE {lbl}",
-            subtitle=f"VISTA HACIA {look}  |  COTAS EN METROS",
+            title=f"{project_name} - CORTE {lbl}",
             is_section=True,
         )
         secondary_boxes.append(box)
@@ -526,14 +726,13 @@ def build_master_project_dxf(
 
     for elev in elevations:
         direction = str(elev.get("direction", "north")).upper()
-        custom_title = elev.get("title") or f"ELEVACION INTERIOR - MURO {direction}"
+        custom_title = elev.get("title") or f"{project_name} - ELEVACION MURO {direction}"
         box = _draw_section_or_elevation_in_modelspace(
             msp=msp,
             view_data=elev,
             origin_x=cursor_x,
             origin_y=0.0,
             title=custom_title,
-            subtitle="COTAS EN METROS",
             is_section=False,
         )
         secondary_boxes.append(box)
@@ -552,47 +751,42 @@ def build_master_project_dxf(
 
     psp.page_setup(size=(pw, ph), margins=(10.0, 10.0, 10.0, 10.0), units="mm")
 
-    # Outer paper reference & inner architectural border (10 mm margin)
     m = 10.0
-    psp.add_lwpolyline([(0, 0), (pw, 0), (pw, ph), (0, ph), (0, 0)], dxfattribs={"layer": "A-EJES"})
     bx0, by0, bx1, by1 = m, m, pw - m, ph - m
-    psp.add_lwpolyline([(bx0, by0), (bx1, by0), (bx1, by1), (bx0, by1), (bx0, by0)], dxfattribs={"layer": "A-DETALLES"})
-
-    # Cajetín (Title Block) in bottom-right corner (mm)
-    cb_w = 165.0 if pw <= 450.0 else 190.0
-    cb_h = 36.0 if ph <= 320.0 else 42.0
-    cx0, cy0, cx1, cy1 = bx1 - cb_w, by0, bx1, by0 + cb_h
-
-    psp.add_lwpolyline([(cx0, cy0), (cx1, cy0), (cx1, cy1), (cx0, cy1), (cx0, cy0)], dxfattribs={"layer": "A-DETALLES"})
-    row1_y = cy0 + cb_h * 0.62
-    row2_y = cy0 + cb_h * 0.30
-    code_x = cx1 - cb_w * 0.22
-    psp.add_line((cx0, row1_y), (code_x, row1_y), dxfattribs={"layer": "A-DETALLES"})
-    psp.add_line((cx0, row2_y), (code_x, row2_y), dxfattribs={"layer": "A-DETALLES"})
-    psp.add_line((code_x, cy0), (code_x, cy1), dxfattribs={"layer": "A-DETALLES"})
-
-    # Viewport Layout Grid inside (bx0..bx1, by0..by1)
-    gap = 4.0
     usable_w = bx1 - bx0
-    usable_h = by1 - by0
+
+    # Reserve bottom strip ONLY when Peruvian horizontal Membrete is enabled
+    membrete_h = (32.0 if ph <= 320.0 else 38.0) if include_title_block else 0.0
+    draw_y0 = by0 + (membrete_h + 4.0 if include_title_block else 0.0)
+    draw_h = by1 - draw_y0
+
     viewports_summary: list[dict[str, Any]] = []
     vp_status_id = 2
 
+    # Signature Studio Grid (matches Plantas_y_Corte_-_Local_hyo.pdf):
+    #   - Top full-width framed cell: PLANTA
+    #   - Bottom row split evenly into columns: CORTE A-A' | CORTE B-B' (+ optional Elevacion)
     if secondary_boxes:
-        left_w = round(usable_w * 0.52 - gap, 2)
-        right_x0 = bx0 + left_w + gap
-        right_w = round(bx1 - right_x0, 2)
-        right_y0 = cy1 + gap
-        right_h = round(by1 - right_y0, 2)
+        top_h = round(draw_h * 0.56, 2)
+        bot_h = round(draw_h - top_h, 2)
+        top_y0 = draw_y0 + bot_h
+        top_y1 = by1
     else:
-        left_w = round(usable_w, 2)
-        right_x0, right_w, right_y0, right_h = 0.0, 0.0, 0.0, 0.0
+        top_h = round(draw_h, 2)
+        bot_h = 0.0
+        top_y0 = draw_y0
+        top_y1 = by1
 
-    # Primary Viewport (Left): Floorplan
-    plan_vp_w = left_w - 4.0
-    plan_vp_h = usable_h - 4.0 if secondary_boxes else (by1 - cy1 - 8.0)
-    plan_vp_cx = bx0 + left_w / 2.0
-    plan_vp_cy = (by0 + by1) / 2.0 if secondary_boxes else (cy1 + by1) / 2.0
+    # --- Top Framed Cell: PLANTA ---
+    psp.add_lwpolyline(
+        [(bx0, top_y0), (bx1, top_y0), (bx1, top_y1), (bx0, top_y1), (bx0, top_y0)],
+        dxfattribs={"layer": "A-DETALLES"},
+    )
+    title_band = 13.0
+    plan_vp_w = usable_w - 8.0
+    plan_vp_h = top_h - title_band - 4.0
+    plan_vp_cx = (bx0 + bx1) / 2.0
+    plan_vp_cy = top_y0 + title_band + plan_vp_h / 2.0
 
     plan_scale = pick_architectural_scale(
         plan_box["width_m"], plan_box["height_m"], plan_vp_w, plan_vp_h, preferred_scale=preferred_scale
@@ -610,22 +804,36 @@ def build_master_project_dxf(
     vp_plan.dxf.flags = 16384  # Display locked
     vp_status_id += 1
 
-    t_ps = psp.add_text(f"PLANTA  |  ESC. 1:{plan_scale}", height=2.6, dxfattribs={"layer": "A-TEXTO"})
-    t_ps.set_placement((plan_vp_cx - plan_vp_w / 2.0 + 3.0, plan_vp_cy - plan_vp_h / 2.0 + 3.5), align=TextEntityAlignment.MIDDLE_LEFT)
-    viewports_summary.append({"view": plan_box["name"], "kind": "plan", "scale": f"1:{plan_scale}"})
+    _add_underlined_view_title(
+        psp,
+        right_x=bx1 - 8.0,
+        base_y=top_y0 + 5.5,
+        title=plan_box["name"],
+        scale_label=f"ESC 1/{plan_scale}",
+        title_h=3.2,
+        scale_h=2.0,
+        rule_len=min(95.0, usable_w * 0.35),
+    )
+    viewports_summary.append({"view": plan_box["name"], "kind": "plan", "scale": f"1/{plan_scale}"})
 
-    # Secondary Viewports (Right column stacked evenly above Cajetín): Sections + Elevations
+    # --- Bottom Row Framed Cells: Cortes & Elevations side-by-side ---
     n_sec = len(secondary_boxes)
     if n_sec > 0:
-        cell_h = (right_h - gap * (n_sec - 1)) / n_sec
+        col_w = usable_w / n_sec
         for idx, sbox in enumerate(secondary_boxes):
-            # Stack top-to-bottom
-            slot_top = by1 - idx * (cell_h + gap)
-            slot_bot = slot_top - cell_h
-            vp_w = right_w - 2.0
-            vp_h = cell_h - 2.0
-            vp_cx = right_x0 + right_w / 2.0
-            vp_cy = (slot_bot + slot_top) / 2.0
+            cx0 = bx0 + idx * col_w
+            cx1 = cx0 + col_w
+            cy0 = draw_y0
+            cy1 = top_y0
+
+            psp.add_lwpolyline(
+                [(cx0, cy0), (cx1, cy0), (cx1, cy1), (cx0, cy1), (cx0, cy0)],
+                dxfattribs={"layer": "A-DETALLES"},
+            )
+            vp_w = col_w - 6.0
+            vp_h = bot_h - title_band - 4.0
+            vp_cx = (cx0 + cx1) / 2.0
+            vp_cy = cy0 + title_band + vp_h / 2.0
 
             sec_scale = pick_architectural_scale(
                 sbox["width_m"], sbox["height_m"], vp_w, vp_h, preferred_scale=preferred_scale
@@ -643,35 +851,40 @@ def build_master_project_dxf(
             vp.dxf.flags = 16384
             vp_status_id += 1
 
-            # Subtle cell divider + scale tag
-            t_lbl = psp.add_text(
-                f"{sbox['name'].upper()[:26]}  |  ESC. 1:{sec_scale}",
-                height=2.4,
-                dxfattribs={"layer": "A-TEXTO"},
+            _add_underlined_view_title(
+                psp,
+                right_x=cx1 - 6.0,
+                base_y=cy0 + 5.2,
+                title=sbox["name"],
+                scale_label=f"ESC 1/{sec_scale}",
+                title_h=2.8,
+                scale_h=1.8,
+                rule_len=min(75.0, col_w * 0.52),
             )
-            t_lbl.set_placement((vp_cx - vp_w / 2.0 + 3.0, vp_cy - vp_h / 2.0 + 3.0), align=TextEntityAlignment.MIDDLE_LEFT)
-            viewports_summary.append({"view": sbox["name"], "kind": sbox["kind"], "scale": f"1:{sec_scale}"})
+            viewports_summary.append({"view": sbox["name"], "kind": sbox["kind"], "scale": f"1/{sec_scale}"})
 
-    # Cajetín text (Paper Space mm)
-    scales_used = sorted({v["scale"] for v in viewports_summary})
-    scale_text = " / ".join(scales_used)
-    today = date.today().isoformat()
-
-    t_proj = psp.add_text(project_name.upper()[:36], height=4.0, dxfattribs={"layer": "A-TEXTO"})
-    t_proj.set_placement((cx0 + 3.5, (row1_y + cy1) / 2.0), align=TextEntityAlignment.MIDDLE_LEFT)
-
-    t_sheet = psp.add_text(sheet_title.upper()[:42], height=2.9, dxfattribs={"layer": "A-TEXTO"})
-    t_sheet.set_placement((cx0 + 3.5, (row2_y + row1_y) / 2.0), align=TextEntityAlignment.MIDDLE_LEFT)
-
-    t_meta = psp.add_text(
-        f"{designer.upper()[:20]} | ESC {scale_text} | {today}",
-        height=2.2,
-        dxfattribs={"layer": "A-TEXTO"},
-    )
-    t_meta.set_placement((cx0 + 3.5, (cy0 + row2_y) / 2.0), align=TextEntityAlignment.MIDDLE_LEFT)
-
-    t_code = psp.add_text(sheet_code.upper()[:8], height=6.0, dxfattribs={"layer": "A-TEXTO"})
-    t_code.set_placement(((code_x + cx1) / 2.0, (cy0 + cy1) / 2.0), align=TextEntityAlignment.MIDDLE_CENTER)
+    # --- Optional Peruvian Architectural Horizontal Membrete (bottom-right) ---
+    if include_title_block:
+        mb_w = min(usable_w, 175.0 if pw <= 450.0 else 205.0)
+        scales_used = sorted({v["scale"] for v in viewports_summary})
+        scale_summary = scales_used[0] if len(scales_used) == 1 else "Indicada"
+        today_str = date.today().strftime("%d - %m - %y")
+        _draw_peruvian_studio_membrete(
+            psp=psp,
+            x0=bx1 - mb_w,
+            y0=by0,
+            width=mb_w,
+            height=membrete_h,
+            project_name=project_name,
+            address=address,
+            owner=owner,
+            designer=designer,
+            drafter=drafter,
+            scale_text=scale_summary,
+            date_str=today_str,
+            sheet_title=sheet_title,
+            sheet_code=sheet_code,
+        )
 
     doc.saveas(str(dxf_path))
     return {
@@ -679,6 +892,7 @@ def build_master_project_dxf(
         "layout_name": clean_layout,
         "paper_size": paper_size.upper(),
         "sheet_code": sheet_code.upper(),
+        "include_title_block": include_title_block,
         "model_views": [plan_box] + secondary_boxes,
         "paper_viewports": viewports_summary,
     }

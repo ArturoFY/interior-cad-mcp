@@ -838,30 +838,36 @@ def acad_add_title_block(
 @mcp.tool()
 def acad_build_master_project_dwg(
     project_name: str = "PROYECTO DE DISENO INTERIOR",
-    sheet_title: str = "PLANTA AMOBLADA, CORTES Y ELEVACION",
-    sheet_code: str = "A-01",
+    sheet_title: str = "PLANTA AMOBLADA Y CORTES",
+    sheet_code: str = "01",
     dwg_filename: str | None = None,
     sections: list[dict[str, Any]] | None = None,
     elevations: list[dict[str, Any]] | None = None,
     paper_size: str = "A3",
     preferred_scale: int = 50,
     layout_name: str = "A-01_LAMINA",
-    designer: str = "ARQUITECTURA E INTERIORISMO",
+    owner: str = "",
+    address: str = "",
+    designer: str = "",
+    drafter: str = "",
+    floor_finish_note: str = "Piso laminado / porcelanato",
+    include_title_block: bool = True,
+    include_furniture_labels: bool = False,
     open_in_autocad: bool = True,
     export_pdf: bool = True,
 ) -> str:
-    """Build ONE unified architectural .dwg containing BOTH Model Space and Paper Space Layout (recommended!).
+    """Build ONE studio-grade architectural .dwg containing BOTH Model Space and Paper Space Layout (v0.5.0).
 
-    - **Model Space (1:1 meters, Z=0)**: Detailed furnished floorplan WITH architectural section cut
-      lines (A-A' horizontal, B-B' vertical or custom), full architectural sections (with cut wall/slab
-      hatch + projected background), and interior focal elevations neatly arranged side-by-side.
-    - **Paper Space Layout (`A-01_LAMINA`, ISO A3/A2/A1 in mm)**: Architectural double border, Cajetín
-      (title block), and calibrated display-locked Viewports framing Plan, Sections, and Elevations
-      at exact architectural scales — opened directly in AutoCAD 2024 as ONE .dwg and optionally plotted to PDF.
+    Graphic standard:
+    - SOLID BLACK poché on cut walls & slabs (`A-MUROS-POCHE`)
+    - 3-tone hierarchy: Heavy Black structure -> Medium Dark carpentry -> Soft Light Gray loose furniture
+    - 45-degree architectural oblique tick dimensions (`ARCH_METROS`, `_ARCHTICK`), 2-tier chains (partial + total)
+    - Minimalist open-triangle section cut markers (`A/A'`, `B/B'`) + right-aligned underlined titles (`ESC 1/50`)
+    - Paper Space Layout (ISO A3/A2/A1): Top wide Planta + Bottom side-by-side Cortes/Elevación + optional
+      Peruvian architectural horizontal Membrete (`include_title_block=True/False`).
 
-    Default `sections` when omitted: 2 cuts — horizontal `A-A'` (looking north) and vertical `B-B'` (looking east).
-    Default `elevations` when omitted: 1 focal elevation looking north (`depth_slice_m=1.4`).
-    Pass `sections=[]` or `elevations=[]` to omit either.
+    Default `sections`: horizontal `A-A'` (looking north) + vertical `B-B'` (looking east).
+    Default `elevations`: `[]` (pass e.g. `[{"direction": "north", "depth_slice_m": 1.4}]` to include an elevation).
     """
     plan_data = su.call("extract_2d_plan", {})
 
@@ -873,11 +879,7 @@ def acad_build_master_project_dwg(
         if sections is None
         else sections
     )
-    elev_specs = (
-        [{"direction": "north", "depth_slice_m": 1.4, "title": "ELEVACION INTERIOR - MURO NORTE"}]
-        if elevations is None
-        else elevations
-    )
+    elev_specs = [] if elevations is None else elevations
 
     extracted_sections: list[dict[str, Any]] = []
     for sp in sec_specs:
@@ -919,6 +921,12 @@ def acad_build_master_project_dwg(
         paper_size=paper_size,
         preferred_scale=preferred_scale,
         designer=designer,
+        drafter=drafter,
+        owner=owner,
+        address=address,
+        floor_finish_note=floor_finish_note,
+        include_title_block=include_title_block,
+        include_furniture_labels=include_furniture_labels,
     )
 
     out: dict[str, Any] = {"master_sheet": build_res}

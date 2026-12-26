@@ -41,7 +41,8 @@ def test_setup_layers_and_add_plan_elements_dxf(tmp_path: Path):
     assert ARCH_DIMSTYLE_NAME in doc.dimstyles
     ds = doc.dimstyles.get(ARCH_DIMSTYLE_NAME)
     assert ds.dxf.dimdec == 2
-    assert abs(ds.dxf.dimtxt - 0.09) < 1e-6
+    assert abs(ds.dxf.dimtxt - 0.085) < 1e-6
+    assert ds.dxf.dimblk == "_ARCHTICK"
 
 
 def test_build_2d_plan_from_sketchup_creates_flat_plan_with_openings(tmp_path: Path):

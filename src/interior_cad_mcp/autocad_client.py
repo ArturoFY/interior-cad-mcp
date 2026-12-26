@@ -11,39 +11,59 @@ from typing import Any
 import ezdxf
 from ezdxf.enums import TextEntityAlignment
 
-# Standard interior architecture CAD layers (ACI color index, lineweight in 1/100 mm)
+# Studio Architectural 3-Tone Layer Standard (TrueColor RGB + lineweight in 1/100 mm)
+# Prints crisp black cut walls/slabs, dark carpentry, soft light-gray loose furniture,
+# soft gray exterior tick dimensions, and warm amber membrete accent frame.
 INTERIOR_LAYERS: dict[str, dict[str, Any]] = {
-    "A-MUROS": {"color": 7, "lineweight": 35, "description": "Muros estructurales y perimetrales"},
-    "A-MUROS-BAJOS": {"color": 8, "lineweight": 25, "description": "Tabiques y muros bajos"},
-    "A-PUERTAS-VENTANAS": {"color": 4, "lineweight": 18, "description": "Vanos, carpintería de puertas y ventanas"},
-    "A-MOBILIARIO": {"color": 3, "lineweight": 15, "description": "Mobiliario fijo y móvil"},
-    "A-CARPINTERIA": {"color": 30, "lineweight": 18, "description": "Detalles de melamina, closets y cocina"},
-    "A-ILUMINACION": {"color": 2, "lineweight": 13, "description": "Luminarias, interruptores y circuitos"},
-    "A-COTAS": {"color": 1, "lineweight": 13, "description": "Acotado general y parcial"},
-    "A-TEXTO": {"color": 7, "lineweight": 15, "description": "Nombres de ambientes y notas técnicas"},
-    "A-EJES": {"color": 9, "lineweight": 9, "description": "Ejes constructivos"},
-    "A-HATCH": {"color": 253, "lineweight": 9, "description": "Sombreados de pisos y muros"},
-    "A-DETALLES": {"color": 5, "lineweight": 20, "description": "Llamados de detalle y cortes"},
+    "A-MUROS": {"color": 7, "lineweight": 35, "description": "Muros estructurales y losas cortadas"},
+    "A-MUROS-POCHE": {"color": 7, "lineweight": 13, "description": "Relleno solido negro de muros y losas cortadas"},
+    "A-MUROS-BAJOS": {"color": 8, "rgb": (95, 95, 95), "lineweight": 25, "description": "Tabiques y muros bajos"},
+    "A-PUERTAS-VENTANAS": {"color": 8, "rgb": (75, 75, 75), "lineweight": 18, "description": "Vanos, puertas y ventanas"},
+    "A-CARPINTERIA": {"color": 7, "rgb": (55, 55, 55), "lineweight": 18, "description": "Carpinteria fija, melamina, closets, cielo raso"},
+    "A-MOBILIARIO": {"color": 9, "rgb": (168, 168, 168), "lineweight": 13, "description": "Mobiliario movil y fondo en gris arquitectonico suave"},
+    "A-ILUMINACION": {"color": 9, "rgb": (150, 150, 150), "lineweight": 9, "description": "Luminarias, spots y cielo raso"},
+    "A-COTAS": {"color": 8, "rgb": (125, 125, 125), "lineweight": 9, "description": "Cadenas exteriores de acotado (parcial y total)"},
+    "A-COTAS-DET": {"color": 7, "lineweight": 13, "description": "Cotas de detalle interno de carpinteria"},
+    "A-CORTES": {"color": 7, "lineweight": 18, "description": "Lineas de corte y simbolos de triangulo abierto"},
+    "A-TEXTO": {"color": 7, "lineweight": 15, "description": "Titulos, nombres de ambiente y notas"},
+    "A-EJES": {"color": 8, "rgb": (130, 130, 130), "lineweight": 9, "description": "Lineas de referencia N.P.T. y ejes"},
+    "A-HATCH": {"color": 253, "rgb": (190, 190, 190), "lineweight": 9, "description": "Sombreados suaves de piso o detalle"},
+    "A-DETALLES": {"color": 7, "lineweight": 20, "description": "Marcos de lamina, subrayados y grilla de cajetin"},
+    "A-MEMBRETE-MARCO": {"color": 40, "rgb": (214, 150, 48), "lineweight": 30, "description": "Marco exterior ocre/ambar del membrete"},
 }
 
 ARCH_DIMSTYLE_NAME = "ARCH_METROS"
 ARCH_DIMSTYLE_ATTRIBS: dict[str, Any] = {
-    "dimtxt": 0.09,     # 9 cm modelspace -> ~1.8 mm at 1:50 scale
-    "dimasz": 0.06,     # 6 cm arrow size
+    "dimtxt": 0.085,    # 8.5 cm modelspace -> ~1.7 mm at 1:50 scale
+    "dimasz": 0.055,    # Tick reference size
+    "dimtsz": 0.045,    # 45-degree architectural oblique tick
+    "dimblk": "ARCHTICK",
     "dimdec": 2,        # 2 exact decimal places (4.00, 3.50, 0.90)
     "dimrnd": 0.01,     # 1 cm precision (ezdxf xround treats 0.0 as integer rounding!)
     "dimzin": 0,        # Keep trailing zeros (4.00)
-    "dimexo": 0.05,     # Extension line offset
-    "dimexe": 0.06,     # Extension line overshoot
-    "dimgap": 0.04,     # Gap between dimension line and text
+    "dimexo": 0.04,     # Extension line offset
+    "dimexe": 0.05,     # Extension line overshoot
+    "dimgap": 0.035,    # Gap between dimension line and text
     "dimtad": 1,        # Text centered above dimension line
     "dimtih": 0,        # Align text with dimension line
     "dimtoh": 0,        # Align text with dimension line outside
-    "dimclrd": 1,       # Red dim line
-    "dimclre": 1,       # Red extension lines
-    "dimclrt": 1,       # Red dim text
+    "dimclrd": 8,       # Soft architectural gray dim line
+    "dimclre": 8,       # Soft architectural gray extension lines
+    "dimclrt": 8,       # Soft architectural gray dim text
     "dimscale": 1.0,    # 1:1 meters
     "dimdsep": ord("."),
+}
+
+ARCH_DETAIL_DIMSTYLE_NAME = "ARCH_DETALLE"
+ARCH_DETAIL_DIMSTYLE_ATTRIBS: dict[str, Any] = {
+    **ARCH_DIMSTYLE_ATTRIBS,
+    "dimtxt": 0.058,
+    "dimasz": 0.04,
+    "dimtsz": 0.035,
+    "dimgap": 0.025,
+    "dimclrd": 7,       # Crisp dark interior detail dimensions
+    "dimclre": 7,
+    "dimclrt": 7,
 }
 
 
@@ -52,25 +72,36 @@ class AutoCADError(RuntimeError):
 
 
 def _ensure_arch_standards(doc: ezdxf.document.Drawing) -> None:
-    """Configure meter units, architectural layers, and proportional ARCH_METROS dimstyle."""
+    """Configure meter units, 3-tone architectural layers, and ARCHTICK metric dimstyles."""
     doc.header["$INSUNITS"] = 6  # Meters
     doc.header["$LUNITS"] = 2    # Decimal
     doc.header["$LUPREC"] = 2    # 2 decimal precision
+    doc.header["$LWDISPLAY"] = 1 # Show lineweights cleanly
 
     for name, spec in INTERIOR_LAYERS.items():
         if name not in doc.layers:
-            doc.layers.add(
+            lyr = doc.layers.add(
                 name=name,
                 color=spec["color"],
                 lineweight=spec["lineweight"],
             )
+        else:
+            lyr = doc.layers.get(name)
+            lyr.dxf.color = spec["color"]
+            lyr.dxf.lineweight = spec["lineweight"]
+        if "rgb" in spec:
+            lyr.rgb = spec["rgb"]
 
-    if ARCH_DIMSTYLE_NAME not in doc.dimstyles:
-        doc.dimstyles.new(ARCH_DIMSTYLE_NAME, dxfattribs=ARCH_DIMSTYLE_ATTRIBS)
-    else:
-        ds = doc.dimstyles.get(ARCH_DIMSTYLE_NAME)
-        for k, v in ARCH_DIMSTYLE_ATTRIBS.items():
-            ds.dxf.set(k, v)
+    for style_name, attrs in (
+        (ARCH_DIMSTYLE_NAME, ARCH_DIMSTYLE_ATTRIBS),
+        (ARCH_DETAIL_DIMSTYLE_NAME, ARCH_DETAIL_DIMSTYLE_ATTRIBS),
+    ):
+        if style_name not in doc.dimstyles:
+            doc.dimstyles.new(style_name, dxfattribs=attrs)
+        else:
+            ds = doc.dimstyles.get(style_name)
+            for k, v in attrs.items():
+                ds.dxf.set(k, v)
 
 
 def _wall_rect_poly(
@@ -915,6 +946,12 @@ class AutoCADClient:
 
         try:
             layout.ConfigName = "DWG To PDF.pc3"
+            try:
+                layout.StyleSheet = "acad.ctb"
+                layout.PlotWithLineweights = True
+                layout.PlotWithPlotStyles = True
+            except Exception:
+                pass
             try:
                 layout.CanonicalMediaName = canonical_media
             except Exception:
