@@ -1,4 +1,4 @@
-"""Smoke test verifying MCP server v0.3.0 loads cleanly and exposes all 44 expected tools."""
+"""Smoke test verifying MCP server v0.6.0 loads cleanly and exposes all 49 expected tools."""
 
 from __future__ import annotations
 
@@ -7,12 +7,12 @@ import asyncio
 from interior_cad_mcp.server import mcp
 
 
-def test_mcp_server_registers_all_v03_tools():
+def test_mcp_server_registers_all_v06_tools():
     tools = asyncio.run(mcp.list_tools())
     names = {t.name for t in tools}
 
     expected = {
-        # SketchUp 2025 (30 tools)
+        # SketchUp 2025 (32 tools)
         "su_ping",
         "su_get_model_info",
         "su_list_entities",
@@ -44,7 +44,8 @@ def test_mcp_server_registers_all_v03_tools():
         "su_delete_entity",
         "su_undo",
         "su_run_ruby",
-        # AutoCAD 2024 (12 tools)
+        "su_build_3d_from_external_plan",
+        # AutoCAD 2024 & External CAD / Visual QA (14 tools)
         "acad_status",
         "acad_setup_interior_layers",
         "acad_build_master_project_dwg",
@@ -57,6 +58,8 @@ def test_mcp_server_registers_all_v03_tools():
         "acad_export_active_to_pdf",
         "acad_open_dxf_live",
         "acad_send_command",
+        "cad_parse_external_plan",
+        "acad_visual_qa_sheet",
         # Google Gemini Image API (3 tools)
         "render_perspective_gemini",
         "render_relight_existing",
@@ -66,4 +69,4 @@ def test_mcp_server_registers_all_v03_tools():
     extra = names - expected
     assert not missing, f"Missing MCP tools: {missing}"
     assert not extra, f"Unexpected MCP tools: {extra}"
-    assert len(names) == 46
+    assert len(names) == 49

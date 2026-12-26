@@ -21,12 +21,14 @@ class Settings:
     output_dir: Path
     gemini_api_key: str
     gemini_image_model: str
+    cad_template_path: Path | None = None
 
     @classmethod
     def from_env(cls) -> "Settings":
         root = _repo_root()
         lib_raw = os.environ.get("SKP_LIBRARY_DIR", "").strip()
         out_raw = os.environ.get("OUTPUT_DIR", "").strip()
+        tpl_raw = os.environ.get("CAD_TEMPLATE_PATH", "").strip()
         return cls(
             sketchup_host=os.environ.get("SKETCHUP_HOST", "127.0.0.1"),
             sketchup_port=int(os.environ.get("SKETCHUP_PORT", "9876")),
@@ -41,4 +43,5 @@ class Settings:
             gemini_image_model=os.environ.get(
                 "GEMINI_IMAGE_MODEL", "gemini-nano-banana-3"
             ).strip(),
+            cad_template_path=Path(tpl_raw).expanduser().resolve() if tpl_raw else None,
         )

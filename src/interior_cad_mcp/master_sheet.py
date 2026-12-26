@@ -30,6 +30,12 @@ from .autocad_client import (
     _ensure_arch_standards,
     _wall_rect_poly,
 )
+from .cad_blocks import (
+    classify_furniture_block,
+    ensure_arch_2d_blocks,
+    load_or_create_dxf_document,
+    place_furniture_2d_block,
+)
 
 STANDARD_SCALES = [10, 20, 25, 40, 50, 75, 100, 125, 150, 200, 250]
 
@@ -245,8 +251,9 @@ def _draw_plan_in_modelspace(
     sections: list[dict[str, Any]],
     include_wall_poche: bool = True,
     include_furniture_labels: bool = False,
+    use_clean_2d_blocks: bool = True,
 ) -> dict[str, Any]:
-    """Draw the studio-grade flat 2D floorplan with SOLID black walls, soft gray furniture, and 2-tier dims."""
+    """Draw the studio-grade flat 2D floorplan with SOLID black walls, clean 2D blocks / soft gray furniture, and 2-tier dims."""
     walls = plan_data.get("walls") or []
     furniture = plan_data.get("furniture") or []
     overall = plan_data.get("overall_bounds_2d") or {
@@ -268,6 +275,7 @@ def _draw_plan_in_modelspace(
     wall_segments = 0
     openings_drawn = 0
     detail_segments = 0
+    blocks_inserted = 0
 
     for w in walls:
         x1, y1, x2, y2 = w.get("x1"), w.get("y1"), w.get("x2"), w.get("y2")
@@ -395,7 +403,12 @@ def _draw_plan_in_modelspace(
         poly_raw = item.get("polygon_2d") or []
         bb = item.get("bbox_2d") or {}
 
-        if segs:
+        blk_name = classify_furniture_block(str(item.get("name", "")), tag) if use_clean_2d_blocks else None
+        if blk_name and bb and all(k in bb for k in ("min_x", "max_x", "min_y", "max_y")):
+            rot = float(item.get("rotation_deg") or 0.0)
+            cx, cy = place_furniture_2d_block(msp, blk_name, bb, layer=layer, rotation_deg=rot)
+            blocks_inserted += 1
+        elif segs:
             for seg in segs:
                 if len(seg) == 4:
                     msp.add_line((float(seg[0]), float(seg[1])), (float(seg[2]), float(seg[3])), dxfattribs={"layer": layer})
@@ -436,9 +449,15 @@ def _draw_plan_in_modelspace(
                     t = msp.add_text(short_name, height=txt_h, dxfattribs={"layer": "A-TEXTO"})
                     t.set_placement((cx, cy), align=TextEntityAlignment.MIDDLE_CENTER)
 
-    # Clean architectural room label + tiny floor finish subtitle in center of space
+    # Clean architectural room label + tiny floor finish subtitle (offset away from horizontal section lines)
     mid_x = (min_x + max_x) / 2.0
     mid_y = (min_y + max_y) / 2.0
+    for sec in sections:
+        if str(sec.get("orientation", "horizontal")).lower() == "horizontal":
+            cut_y = float(sec.get("cut_coord_m", (min_y + max_y) / 2.0))
+            if abs(cut_y - mid_y) < 0.28:
+                mid_y = cut_y + 0.34 if (max_y - cut_y) > 0.70 else cut_y - 0.34
+                break
     t_room = msp.add_text(room_name.upper(), height=0.11, dxfattribs={"layer": "A-TEXTO"})
     t_room.set_placement((mid_x, mid_y + 0.04), align=TextEntityAlignment.MIDDLE_CENTER)
     if floor_finish_note:
@@ -474,6 +493,7 @@ def _draw_plan_in_modelspace(
         "walls_segments": wall_segments,
         "openings": openings_drawn,
         "furniture": furniture_drawn,
+        "blocks_inserted": blocks_inserted,
         "detail_segments": detail_segments,
         "dimensions": dims_count,
     }
@@ -684,11 +704,14 @@ def build_master_project_dxf(
     include_title_block: bool = True,
     include_wall_hatch: bool = True,
     include_furniture_labels: bool = False,
+    use_clean_2d_blocks: bool = True,
+    template_dxf_path: Path | None = None,
 ) -> dict[str, Any]:
     """Build ONE unified Studio-Grade CAD document (Model Space + Paper Space Layout A3/A2/A1)."""
     dxf_path.parent.mkdir(parents=True, exist_ok=True)
-    doc = ezdxf.new("R2018", setup=True)
+    doc, used_template = load_or_create_dxf_document(template_dxf_path)
     _ensure_arch_standards(doc)
+    ensure_arch_2d_blocks(doc)
 
     # Non-plotting layer for AutoCAD viewport clipping windows
     if "A-VIEWPORTS" not in doc.layers:
@@ -706,10 +729,13 @@ def build_master_project_dxf(
         sections=sections,
         include_wall_poche=include_wall_hatch,
         include_furniture_labels=include_furniture_labels,
+        use_clean_2d_blocks=use_clean_2d_blocks,
     )
 
     secondary_boxes: list[dict[str, Any]] = []
-    cursor_x = plan_box["max_x"] + 6.0
+    # 45 m spacing guarantees wide panoramic A3/A2/A1 viewports (1/50..1/100) never bleed adjacent views
+    view_gap_m = 45.0
+    cursor_x = plan_box["max_x"] + view_gap_m
 
     for idx, sec in enumerate(sections, start=1):
         lbl = str(sec.get("label") or f"S{idx}")
@@ -722,7 +748,7 @@ def build_master_project_dxf(
             is_section=True,
         )
         secondary_boxes.append(box)
-        cursor_x = box["max_x"] + 6.0
+        cursor_x = box["max_x"] + view_gap_m
 
     for elev in elevations:
         direction = str(elev.get("direction", "north")).upper()
@@ -736,15 +762,15 @@ def build_master_project_dxf(
             is_section=False,
         )
         secondary_boxes.append(box)
-        cursor_x = box["max_x"] + 6.0
+        cursor_x = box["max_x"] + view_gap_m
 
     # 2. Configure Paper Space Layout (ISO A3 / A2 / A1 in mm)
     pw, ph = PAPER_SIZES_MM.get(paper_size.upper(), PAPER_SIZES_MM["A3"])
     clean_layout = layout_name.strip() or "A-01_LAMINA"
-    if "Layout1" in doc.layouts.names():
-        doc.layouts.rename("Layout1", clean_layout)
+    if clean_layout in doc.layouts.names():
         psp = doc.layouts.get(clean_layout)
-    elif clean_layout in doc.layouts.names():
+    elif "Layout1" in doc.layouts.names() and not used_template:
+        doc.layouts.rename("Layout1", clean_layout)
         psp = doc.layouts.get(clean_layout)
     else:
         psp = doc.layouts.new(clean_layout)
@@ -803,6 +829,13 @@ def build_master_project_dxf(
     vp_plan.dxf.status = vp_status_id
     vp_plan.dxf.flags = 16384  # Display locked
     vp_status_id += 1
+
+    # Minimalist North arrow inside top-left corner of Plan frame
+    psp.add_blockref(
+        "BLK_NORTE",
+        insert=(bx0 + 11.0, top_y1 - 12.0),
+        dxfattribs={"layer": "A-DETALLES", "xscale": 11.0, "yscale": 11.0, "zscale": 1.0},
+    )
 
     _add_underlined_view_title(
         psp,
@@ -893,6 +926,10 @@ def build_master_project_dxf(
         "paper_size": paper_size.upper(),
         "sheet_code": sheet_code.upper(),
         "include_title_block": include_title_block,
+        "use_clean_2d_blocks": use_clean_2d_blocks,
+        "blocks_inserted": plan_box.get("blocks_inserted", 0),
+        "used_template": used_template,
+        "template_dxf_path": str(template_dxf_path) if used_template and template_dxf_path else None,
         "model_views": [plan_box] + secondary_boxes,
         "paper_viewports": viewports_summary,
     }

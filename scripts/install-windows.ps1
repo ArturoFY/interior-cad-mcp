@@ -15,7 +15,8 @@ param(
     [string]$GeminiApiKey = "",
     [string]$GeminiModel = "gemini-nano-banana-3",
     [string]$LibraryDir = "",
-    [string]$OutputDir = ""
+    [string]$OutputDir = "",
+    [string]$CadTemplatePath = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -98,6 +99,9 @@ if (-not [string]::IsNullOrWhiteSpace($GeminiApiKey)) {
     $envObj["GEMINI_API_KEY"] = $GeminiApiKey
 } else {
     $envObj["GEMINI_API_KEY"] = "<PEGA_TU_GEMINI_API_KEY_AQUI>"
+}
+if (-not [string]::IsNullOrWhiteSpace($CadTemplatePath)) {
+    $envObj["CAD_TEMPLATE_PATH"] = $CadTemplatePath
 }
 
 $serverEntry = [ordered]@{

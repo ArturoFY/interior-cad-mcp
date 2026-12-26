@@ -1,4 +1,4 @@
-"""Unified MCP server (v0.4.0) for SketchUp 2025, AutoCAD 2024 (Model+Layout Master DWG), and Gemini Interior Rendering."""
+"""Unified MCP server (v0.6.0) for SketchUp 2025, AutoCAD 2024 (Model+Layout Master DWG, 2D Blocks, External Plan Ingestion, Visual QA), and Gemini Rendering."""
 
 from __future__ import annotations
 
@@ -15,7 +15,9 @@ except ImportError:  # pragma: no cover - compatibility with mcp 1.x
     from mcp.server.fastmcp import FastMCP as _MCPServer  # type: ignore[no-redef]
 
 from .autocad_client import AutoCADClient
+from .cad_qa import audit_dxf_quality, render_pdf_to_png
 from .config import Settings
+from .external_plan import lift_plan_to_sketchup, parse_external_plan
 from .gemini_render import GeminiRenderer
 from .master_sheet import build_master_project_dxf
 from .sketchup_client import SketchUpClient
@@ -853,21 +855,25 @@ def acad_build_master_project_dwg(
     floor_finish_note: str = "Piso laminado / porcelanato",
     include_title_block: bool = True,
     include_furniture_labels: bool = False,
+    use_clean_2d_blocks: bool = True,
+    template_dxf_path: str | None = None,
+    run_visual_qa: bool = True,
     open_in_autocad: bool = True,
     export_pdf: bool = True,
 ) -> str:
-    """Build ONE studio-grade architectural .dwg containing BOTH Model Space and Paper Space Layout (v0.5.0).
+    """Build ONE studio-grade architectural .dwg containing BOTH Model Space and Paper Space Layout (v0.6.0).
 
     Graphic standard:
     - SOLID BLACK poché on cut walls & slabs (`A-MUROS-POCHE`)
     - 3-tone hierarchy: Heavy Black structure -> Medium Dark carpentry -> Soft Light Gray loose furniture
+    - Clean 2D architectural CAD blocks (`BLK_SOFA`, `BLK_CAMA`, `BLK_ESCRITORIO`, `BLK_NORTE`, etc.) for
+      loose furniture while keeping exact 3D-projected edges for custom built-in carpentry (`use_clean_2d_blocks=True`)
+    - Optional external studio `.dxf` template (`template_dxf_path` or env `CAD_TEMPLATE_PATH`)
     - 45-degree architectural oblique tick dimensions (`ARCH_METROS`, `_ARCHTICK`), 2-tier chains (partial + total)
     - Minimalist open-triangle section cut markers (`A/A'`, `B/B'`) + right-aligned underlined titles (`ESC 1/50`)
     - Paper Space Layout (ISO A3/A2/A1): Top wide Planta + Bottom side-by-side Cortes/Elevación + optional
-      Peruvian architectural horizontal Membrete (`include_title_block=True/False`).
-
-    Default `sections`: horizontal `A-A'` (looking north) + vertical `B-B'` (looking east).
-    Default `elevations`: `[]` (pass e.g. `[{"direction": "north", "depth_slice_m": 1.4}]` to include an elevation).
+      Peruvian architectural horizontal Membrete (`include_title_block=True/False`)
+    - Automated Visual QA (`run_visual_qa=True`): renders a high-res PNG preview and audits overlaps/viewports.
     """
     plan_data = su.call("extract_2d_plan", {})
 
@@ -908,6 +914,13 @@ def acad_build_master_project_dwg(
     dxf_path = settings.output_dir / "dxf" / f"{base_slug}_master_{stamp}.dxf"
     dwg_path = settings.output_dir / "dwg" / f"{base_slug}.dwg"
     pdf_path = (settings.output_dir / "pdf" / f"{base_slug}_{_slug(sheet_code)}.pdf") if export_pdf else None
+    qa_png_path = (settings.output_dir / "qa" / f"{base_slug}_{_slug(sheet_code)}_qa_{stamp}.png") if run_visual_qa else None
+
+    eff_template = (
+        Path(template_dxf_path).expanduser().resolve()
+        if template_dxf_path
+        else settings.cad_template_path
+    )
 
     build_res = build_master_project_dxf(
         plan_data=plan_data,
@@ -927,9 +940,21 @@ def acad_build_master_project_dwg(
         floor_finish_note=floor_finish_note,
         include_title_block=include_title_block,
         include_furniture_labels=include_furniture_labels,
+        use_clean_2d_blocks=use_clean_2d_blocks,
+        template_dxf_path=eff_template,
     )
 
     out: dict[str, Any] = {"master_sheet": build_res}
+    if run_visual_qa and qa_png_path is not None:
+        try:
+            out["visual_qa"] = audit_dxf_quality(
+                dxf_path=dxf_path,
+                layout_name=layout_name,
+                preview_png_path=qa_png_path,
+            )
+        except Exception as exc:
+            out["visual_qa_note"] = str(exc)
+
     if open_in_autocad:
         try:
             out["autocad_live"] = acad.open_master_into_autocad_dwg(
@@ -943,6 +968,109 @@ def acad_build_master_project_dwg(
             out["autocad_live_note"] = str(exc)
 
     return _as_json(out)
+
+
+@mcp.tool()
+def cad_parse_external_plan(
+    file_path: str,
+    page_index: int = 0,
+    scale_denominator: int | None = None,
+    roi_normalized: list[float] | None = None,
+    wall_layers: list[str] | None = None,
+    units_override: str | None = None,
+    min_wall_length_m: float = 0.30,
+    max_wall_thickness_m: float = 0.45,
+) -> str:
+    """Parse an external `.dxf` or vector `.pdf` architectural floorplan into meter-scale walls, openings, and labels.
+
+    - For `.dxf`: auto-detects units (`$INSUNITS` or heuristic), filters architectural wall layers, detects double-line
+      wall centerlines + thicknesses + door swing `ARC` openings.
+    - For `.pdf`: auto-detects architectural scale (`ESC 1/50`, `1:100`, etc.) unless `scale_denominator` is given,
+      extracts solid wall poché or parallel vector lines, and supports `roi_normalized=[x0, y0, x1, y1]` (0..1 PDF
+      top-left coords, e.g. `[0, 0, 1, 0.56]`) to isolate the Floorplan viewport on a multi-view sheet.
+    """
+    src = Path(file_path).expanduser().resolve()
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    fallback_png = settings.output_dir / "qa" / f"raster_plan_{_slug(src.stem)}_{stamp}.png"
+    res = parse_external_plan(
+        file_path=src,
+        page_index=page_index,
+        scale_denominator=scale_denominator,
+        roi_normalized=roi_normalized,
+        wall_layers=wall_layers,
+        units_override=units_override,
+        min_wall_length_m=min_wall_length_m,
+        max_wall_thickness_m=max_wall_thickness_m,
+        raster_fallback_png=fallback_png,
+    )
+    return _as_json(res)
+
+
+@mcp.tool()
+def su_build_3d_from_external_plan(
+    file_path: str,
+    wall_height_m: float = 2.60,
+    page_index: int = 0,
+    scale_denominator: int | None = None,
+    roi_normalized: list[float] | None = None,
+    wall_layers: list[str] | None = None,
+    units_override: str | None = None,
+    add_floor_slab: bool = True,
+    add_ceiling_slab: bool = False,
+    wall_color_hex: str = "#F2EFE9",
+    floor_color_hex: str = "#D7C6B2",
+) -> str:
+    """One-step bidirectional CAD -> 3D pipeline: parse an external `.dxf` or vector `.pdf` floorplan and lift walls + floor + openings into SketchUp 2025."""
+    src = Path(file_path).expanduser().resolve()
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    fallback_png = settings.output_dir / "qa" / f"raster_plan_{_slug(src.stem)}_{stamp}.png"
+    parsed = parse_external_plan(
+        file_path=src,
+        page_index=page_index,
+        scale_denominator=scale_denominator,
+        roi_normalized=roi_normalized,
+        wall_layers=wall_layers,
+        units_override=units_override,
+        raster_fallback_png=fallback_png,
+    )
+    lifted = lift_plan_to_sketchup(
+        su_client=su,
+        parsed_plan=parsed,
+        wall_height_m=wall_height_m,
+        add_floor_slab=add_floor_slab,
+        add_ceiling_slab=add_ceiling_slab,
+        wall_color_hex=wall_color_hex,
+        floor_color_hex=floor_color_hex,
+    )
+    return _as_json({"parsed_plan_summary": {k: v for k, v in parsed.items() if k != "walls"}, "sketchup_3d": lifted})
+
+
+@mcp.tool()
+def acad_visual_qa_sheet(
+    file_path: str,
+    layout_name: str | None = None,
+    page_index: int = 0,
+    width_px: int = 2200,
+    dpi: int = 180,
+) -> str:
+    """Render a `.dxf` (Model or Paper Space Layout with live Viewports) or `.pdf` sheet to PNG and run automated architectural QA checks (text overlaps, empty viewports, standards)."""
+    src = Path(file_path).expanduser().resolve()
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    out_png = settings.output_dir / "qa" / f"qa_{_slug(src.stem)}_{stamp}.png"
+
+    if src.suffix.lower() == ".pdf":
+        render_info = render_pdf_to_png(pdf_path=src, output_png_path=out_png, page_index=page_index, dpi=dpi)
+        return _as_json({"source_type": "pdf", "source_path": str(src), "preview_png": render_info})
+    if src.suffix.lower() == ".dxf":
+        return _as_json(
+            audit_dxf_quality(
+                dxf_path=src,
+                layout_name=layout_name,
+                preview_png_path=out_png,
+                width_px=width_px,
+            )
+        )
+    raise ValueError(f"Unsupported QA file format '{src.suffix}'. Supported: .dxf and .pdf.")
 
 
 @mcp.tool()
