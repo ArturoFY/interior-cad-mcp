@@ -1,12 +1,15 @@
 # frozen_string_literal: true
 
 require 'fileutils'
+require_relative 'modeling_pro'
 
 module InteriorCadMcp
   # Implements SketchUp 2025 modeling, inspection, library saving, 2D plan
   # extraction, viewport capture, and DXF/DWG export commands.
   # All coordinates and dimensions in params/results use METERS.
   module Commands
+    extend ModelingPro
+
     ATTR_DICT = 'interior_cad_mcp'
     READ_ONLY_METHODS = %w[
       ping
@@ -18,6 +21,7 @@ module InteriorCadMcp
       extract_2d_elevation
       extract_2d_section
       compute_takeoff_boq
+      audit_ergonomics_collisions
       capture_viewport
       export_2d_dxf
       export_dwg

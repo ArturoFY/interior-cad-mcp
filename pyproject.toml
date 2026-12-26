@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "interior-cad-mcp"
-version = "0.7.0"
+version = "1.0.0"
 description = "MCP server connecting Antigravity to SketchUp 2025, AutoCAD 2024, and Google Gemini Image API for interior design workflows."
 readme = "README.md"
 requires-python = ">=3.11"

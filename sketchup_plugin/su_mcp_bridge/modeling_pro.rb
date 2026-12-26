@@ -1,0 +1,498 @@
+# frozen_string_literal: true
+
+module InteriorCadMcp
+  # Advanced Interior 3D Modeling Pro commands (v0.8.0) for SketchUp 2025:
+  #   - Follow-Me architectural profiles (baseboards, crown moldings, LED coves, custom 2D profiles)
+  #   - Solid Boolean operations (union/subtract/intersect) + recessed architectural wall niches
+  #   - Non-destructive editing inside existing groups/components (list children, add shelves/dividers, resize, recolor)
+  #   - Native SketchUp SectionPlane management
+  #   - Automated 3D collision, floating-object, and ergonomic walkway (< 0.80 m) auditor
+  module ModelingPro
+    PROFILE_PRESETS_M = {
+      'baseboard' => [[0.0, 0.0], [0.015, 0.0], [0.015, 0.088], [0.008, 0.10], [0.0, 0.10]],
+      'zocalo' => [[0.0, 0.0], [0.015, 0.0], [0.015, 0.088], [0.008, 0.10], [0.0, 0.10]],
+      'crown_molding' => [[0.0, 0.0], [0.08, 0.0], [0.08, -0.02], [0.055, -0.035], [0.035, -0.06], [0.015, -0.08], [0.0, -0.08]],
+      'cornisa' => [[0.0, 0.0], [0.08, 0.0], [0.08, -0.02], [0.055, -0.035], [0.035, -0.06], [0.015, -0.08], [0.0, -0.08]],
+      'led_cove' => [[0.0, 0.0], [0.14, 0.0], [0.14, 0.055], [0.125, 0.055], [0.125, 0.015], [0.015, 0.015], [0.015, 0.15], [0.0, 0.15]],
+      'foseado_led' => [[0.0, 0.0], [0.14, 0.0], [0.14, 0.055], [0.125, 0.055], [0.125, 0.015], [0.015, 0.015], [0.015, 0.15], [0.0, 0.15]],
+      'countertop_bullnose' => [[0.0, 0.0], [0.60, 0.0], [0.60, 0.032], [0.59, 0.04], [0.0, 0.04]],
+      'encimera' => [[0.0, 0.0], [0.60, 0.0], [0.60, 0.032], [0.59, 0.04], [0.0, 0.04]],
+      'slat' => [[0.0, 0.0], [0.03, 0.0], [0.03, 0.025], [0.0, 0.025]],
+      'liston' => [[0.0, 0.0], [0.03, 0.0], [0.03, 0.025], [0.0, 0.025]]
+    }.freeze
+
+    WALL_MOUNT_KEYWORDS = %w[
+      TV PANTALLA CUADRO ESPEJO REPISA LAMPARA PENDANT COLGANTE APLIQUE
+      CORTINA PERSIANA RELOJ FOSEADO CORNISA MOLDURA TECHO CIELO AIRE AC
+    ].freeze
+
+    RUG_OR_MAT_KEYWORDS = %w[ALFOMBRA TAPETE RUG MAT PISO ZOCALO RODAPIE].freeze
+
+    def assign_tag(ent, tag_name)
+      lyr = ensure_tag(tag_name)
+      ent.layer = lyr if lyr
+    end
+
+    def apply_hex_color(ent, color_hex)
+      return if color_hex.nil? || color_hex.to_s.strip.empty?
+
+      clean = color_hex.to_s.strip.delete_prefix('#').upcase
+      mat_name = "MCP_#{clean}"
+      mat = model.materials[mat_name] || model.materials.add(mat_name)
+      mat.color = hex_to_color(clean)
+      ent.material = mat
+    end
+
+    def cmd_create_profile_extrusion(params)
+      name = (params['name'] || 'Perfil_FollowMe').to_s
+      path_raw = params.fetch('path_points_m')
+      raise ArgumentError, 'path_points_m must contain at least 2 [x,y,z] points' unless path_raw.is_a?(Array) && path_raw.length >= 2
+
+      closed_loop = !!params['closed_loop']
+      preset = params['profile_preset'].to_s.downcase.strip
+      profile_2d = params['profile_2d_m']
+      if (!profile_2d || !profile_2d.is_a?(Array) || profile_2d.length < 3) && !preset.empty?
+        profile_2d = PROFILE_PRESETS_M[preset]
+        raise ArgumentError, "Unknown profile_preset '#{preset}'. Valid: #{PROFILE_PRESETS_M.keys.join(', ')}" unless profile_2d
+      end
+      raise ArgumentError, 'Provide either profile_preset or profile_2d_m (>= 3 [u, v] points)' unless profile_2d.is_a?(Array) && profile_2d.length >= 3
+
+      scale_u = (params['width_scale'] || 1.0).to_f
+      scale_v = (params['height_scale'] || 1.0).to_f
+      tag_name = (params['tag'] || '03_CARPINTERIA').to_s
+      color_hex = params['color_hex']
+
+      pts3d = path_raw.map do |p|
+        Geom::Point3d.new(p[0].to_f.m, p[1].to_f.m, (p[2] || 0.0).to_f.m)
+      end
+      pts3d << pts3d.first if closed_loop && pts3d.first.distance(pts3d.last) > 0.001.m
+
+      # Compute local orthonormal basis at start segment: tangent T, up V, side U
+      t_vec = pts3d[1] - pts3d[0]
+      raise ArgumentError, 'First two path_points_m cannot be identical' if t_vec.length < 1e-6
+
+      t_vec.normalize!
+      up_ref = t_vec.parallel?(Z_AXIS) ? Y_AXIS : Z_AXIS
+      u_vec = t_vec.cross(up_ref)
+      u_vec.normalize!
+      v_vec = u_vec.cross(t_vec)
+      v_vec.normalize!
+
+      grp = model.active_entities.add_group
+      grp.name = name
+      assign_tag(grp, tag_name)
+
+      # Build path edges first
+      path_edges = grp.entities.add_curve(pts3d)
+      raise 'Failed to create Follow-Me path curve' unless path_edges && !path_edges.empty?
+
+      # Build profile face perpendicular to start tangent at pts3d[0]
+      origin = pts3d[0]
+      prof_pts = profile_2d.map do |uv|
+        u_m = uv[0].to_f * scale_u
+        v_m = uv[1].to_f * scale_v
+        pt = origin.offset(u_vec, u_m.m)
+        pt.offset(v_vec, v_m.m)
+      end
+
+      face = grp.entities.add_face(prof_pts)
+      raise 'Failed to create Follow-Me profile face (check non-collinear profile points)' unless face
+
+      ok = face.followme(path_edges)
+      raise 'SketchUp Follow-Me failed along given path' unless ok
+
+      # Clean leftover unattached guide path edges if open
+      path_edges.each { |e| e.erase! if e.valid? && e.faces.empty? }
+      apply_hex_color(grp, color_hex) if color_hex && !color_hex.to_s.empty?
+
+      {
+        name: grp.name,
+        persistent_id: grp.persistent_id,
+        tag: tag_name,
+        profile_preset: preset.empty? ? 'custom' : preset,
+        path_points: pts3d.length,
+        closed_loop: closed_loop,
+        bounds_m: bbox_to_hash(grp.bounds)
+      }
+    end
+
+    def cmd_solid_boolean_or_niche(params)
+      op = (params['operation'] || 'recessed_niche').to_s.downcase.strip
+      target_name = params.fetch('target_name').to_s
+      target = find_entity_by_name_or_id(target_name)
+      raise ArgumentError, "Target entity not found: #{target_name}" unless target
+
+      if %w[union subtract intersect].include?(op)
+        tool_name = params.fetch('tool_name').to_s
+        tool_ent = find_entity_by_name_or_id(tool_name)
+        raise ArgumentError, "Tool entity not found: #{tool_name}" unless tool_ent
+        raise ArgumentError, "Target '#{target_name}' is not a watertight Solid (manifold? == false)" unless target.respond_to?(:manifold?) && target.manifold?
+        raise ArgumentError, "Tool '#{tool_name}' is not a watertight Solid (manifold? == false)" unless tool_ent.respond_to?(:manifold?) && tool_ent.manifold?
+
+        result_ent = case op
+                     when 'union' then target.union(tool_ent)
+                     when 'subtract' then tool_ent.subtract(target)
+                     when 'intersect' then target.intersect(tool_ent)
+                     end
+        raise "Solid #{op} failed between '#{target_name}' and '#{tool_name}'" unless result_ent
+
+        result_ent.name = (params['result_name'] || target_name).to_s
+        return {
+          operation: op,
+          result_name: result_ent.name,
+          persistent_id: result_ent.persistent_id,
+          manifold: result_ent.respond_to?(:manifold?) ? result_ent.manifold? : nil,
+          bounds_m: bbox_to_hash(result_ent.bounds)
+        }
+      end
+
+      if op == 'recessed_niche'
+        offset_m = (params['offset_m'] || 0.5).to_f
+        width_m = (params['width_m'] || 0.80).to_f
+        height_m = (params['height_m'] || 0.45).to_f
+        sill_m = (params['sill_m'] || 1.10).to_f
+        depth_m = (params['depth_m'] || 0.10).to_f
+        side = (params['side'] || 'front').to_s.downcase
+
+        bb = target.bounds
+        w_x = to_m(bb.width)
+        w_y = to_m(bb.depth)
+        x_min = to_m(bb.min.x)
+        y_min = to_m(bb.min.y)
+        z_min = to_m(bb.min.z)
+
+        # Build solid cutter box protruding 0.04 m from selected wall face so boolean subtract leaves a clean recess
+        cutter = model.active_entities.add_group
+        cutter.name = '__niche_cutter_tmp'
+        if w_x >= w_y
+          cx0 = x_min + offset_m
+          cx1 = cx0 + width_m
+          cy0 = side == 'back' ? (y_min + w_y - depth_m) : (y_min - 0.04)
+          cy1 = side == 'back' ? (y_min + w_y + 0.04) : (y_min + depth_m)
+        else
+          cy0 = y_min + offset_m
+          cy1 = cy0 + width_m
+          cx0 = side == 'back' ? (x_min + w_x - depth_m) : (x_min - 0.04)
+          cx1 = side == 'back' ? (x_min + w_x + 0.04) : (x_min + depth_m)
+        end
+        cz0 = z_min + sill_m
+        f = cutter.entities.add_face(
+          [cx0.m, cy0.m, cz0.m],
+          [cx1.m, cy0.m, cz0.m],
+          [cx1.m, cy1.m, cz0.m],
+          [cx0.m, cy1.m, cz0.m]
+        )
+        f.reverse! if f.normal.z < 0
+        f.pushpull(height_m.m)
+
+        if target.respond_to?(:manifold?) && target.manifold? && cutter.manifold?
+          res_wall = cutter.subtract(target)
+          raise 'Solid subtract failed while carving recessed niche' unless res_wall
+
+          res_wall.name = target_name
+          return {
+            operation: 'recessed_niche',
+            method: 'solid_boolean_subtract',
+            target_name: res_wall.name,
+            persistent_id: res_wall.persistent_id,
+            niche_m: { offset: offset_m, width: width_m, height: height_m, sill: sill_m, depth: depth_m },
+            bounds_m: bbox_to_hash(res_wall.bounds)
+          }
+        else
+          # Non-manifold wall fallback: keep cutter as a recessed niche lining box on 03_CARPINTERIA
+          cutter.name = (params['result_name'] || "Nicho_#{target_name}").to_s
+          assign_tag(cutter, '03_CARPINTERIA')
+          apply_hex_color(cutter, params['color_hex'] || '#D8C7B2')
+          return {
+            operation: 'recessed_niche',
+            method: 'niche_box_fallback_non_manifold',
+            target_name: target_name,
+            niche_group: cutter.name,
+            bounds_m: bbox_to_hash(cutter.bounds)
+          }
+        end
+      end
+
+      raise ArgumentError, "Unknown operation '#{op}'. Supported: union, subtract, intersect, recessed_niche"
+    end
+
+    def cmd_edit_group_interior(params)
+      entity_name = params.fetch('entity_name').to_s
+      action = (params['action'] || 'list_children').to_s.downcase.strip
+      ent = find_entity_by_name_or_id(entity_name)
+      raise ArgumentError, "Entity not found: #{entity_name}" unless ent
+
+      ents = ent.respond_to?(:entities) ? ent.entities : ent.definition.entities
+
+      case action
+      when 'list_children'
+        children = ents.grep(Sketchup::Group).concat(ents.grep(Sketchup::ComponentInstance)).map do |ch|
+          {
+            name: ch.name.empty? ? "(unnamed_#{ch.persistent_id})" : ch.name,
+            persistent_id: ch.persistent_id,
+            type: ch.is_a?(Sketchup::Group) ? 'group' : 'component',
+            local_bounds_m: bbox_to_hash(ch.bounds)
+          }
+        end
+        { entity: ent.name, children_count: children.length, children: children, world_bounds_m: bbox_to_hash(ent.bounds) }
+
+      when 'add_shelf'
+        z_local = (params['z_local_m'] || 0.40).to_f
+        thick = (params['thickness_m'] || 0.018).to_f
+        inset = (params['inset_m'] || 0.018).to_f
+        bb = ent.definition.bounds
+        x0 = bb.min.x + inset.m
+        x1 = bb.max.x - inset.m
+        y0 = bb.min.y + inset.m
+        y1 = bb.max.y - inset.m
+        raise ArgumentError, 'Group is too small for requested shelf inset' if x1 <= x0 || y1 <= y0
+
+        shelf_grp = ents.add_group
+        shelf_grp.name = (params['child_name'] || "Repisa_z#{z_local.round(2)}").to_s
+        z0 = bb.min.z + z_local.m
+        f = shelf_grp.entities.add_face([x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0])
+        f.reverse! if f.normal.z < 0
+        f.pushpull(thick.m)
+        apply_hex_color(shelf_grp, params['color_hex']) if params['color_hex']
+        { entity: ent.name, action: 'add_shelf', child_name: shelf_grp.name, z_local_m: z_local, thickness_m: thick }
+
+      when 'add_vertical_divider'
+        x_local = (params['x_local_m'] || 0.45).to_f
+        thick = (params['thickness_m'] || 0.018).to_f
+        inset = (params['inset_m'] || 0.018).to_f
+        bb = ent.definition.bounds
+        x0 = bb.min.x + x_local.m - (thick / 2.0).m
+        x1 = x0 + thick.m
+        y0 = bb.min.y + inset.m
+        y1 = bb.max.y - inset.m
+        z0 = bb.min.z + inset.m
+        z1 = bb.max.z - inset.m
+        raise ArgumentError, 'Group is too small for vertical divider' if y1 <= y0 || z1 <= z0
+
+        div_grp = ents.add_group
+        div_grp.name = (params['child_name'] || "Division_x#{x_local.round(2)}").to_s
+        f = div_grp.entities.add_face([x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0])
+        f.reverse! if f.normal.z < 0
+        f.pushpull(z1 - z0)
+        apply_hex_color(div_grp, params['color_hex']) if params['color_hex']
+        { entity: ent.name, action: 'add_vertical_divider', child_name: div_grp.name, x_local_m: x_local, thickness_m: thick }
+
+      when 'resize_bounds'
+        bb = ent.bounds
+        cur_w = [to_m(bb.width), 0.001].max
+        cur_d = [to_m(bb.depth), 0.001].max
+        cur_h = [to_m(bb.height), 0.001].max
+        sx = params['target_width_m'] ? (params['target_width_m'].to_f / cur_w) : 1.0
+        sy = params['target_depth_m'] ? (params['target_depth_m'].to_f / cur_d) : 1.0
+        sz = params['target_height_m'] ? (params['target_height_m'].to_f / cur_h) : 1.0
+        anchor = bb.min
+        tr = Geom::Transformation.scaling(anchor, sx, sy, sz)
+        ent.transform!(tr)
+        { entity: ent.name, action: 'resize_bounds', scale_applied: [sx.round(4), sy.round(4), sz.round(4)], new_bounds_m: bbox_to_hash(ent.bounds) }
+
+      when 'recolor_child'
+        child_name = params.fetch('child_name').to_s
+        color_hex = params.fetch('color_hex').to_s
+        target_child = ents.find { |c| c.respond_to?(:name) && (c.name.casecmp?(child_name) || c.persistent_id.to_s == child_name) }
+        raise ArgumentError, "Child '#{child_name}' not found inside '#{entity_name}'" unless target_child
+
+        apply_hex_color(target_child, color_hex)
+        { entity: ent.name, action: 'recolor_child', child_name: target_child.name, color_hex: color_hex }
+
+      else
+        raise ArgumentError, "Unknown edit_group_interior action '#{action}'. Valid: list_children, add_shelf, add_vertical_divider, resize_bounds, recolor_child"
+      end
+    end
+
+    def cmd_manage_section_plane(params)
+      action = (params['action'] || 'create').to_s.downcase.strip
+      case action
+      when 'list'
+        planes = model.active_entities.grep(Sketchup::SectionPlane).map do |sp|
+          {
+            name: sp.respond_to?(:name) ? sp.name : '',
+            symbol: sp.respond_to?(:symbol) ? sp.symbol : '',
+            active: sp.active?,
+            plane: sp.get_plane.map { |v| v.round(4) },
+            persistent_id: sp.persistent_id
+          }
+        end
+        { count: planes.length, section_planes: planes }
+
+      when 'create'
+        name = (params['name'] || 'Corte_AA').to_s
+        symbol = (params['symbol'] || 'A').to_s[0..2]
+        orient = (params['orientation'] || 'horizontal').to_s.downcase
+        coord = (params['coord_m'] || 1.5).to_f
+        flip = !!params['flip']
+        activate = params.key?('activate') ? !!params['activate'] : true
+
+        sign = flip ? -1.0 : 1.0
+        plane = case orient
+                when 'plan', 'z'
+                  [Geom::Point3d.new(0, 0, coord.m), Geom::Vector3d.new(0, 0, -sign)]
+                when 'vertical_x', 'vertical', 'x'
+                  [Geom::Point3d.new(coord.m, 0, 0), Geom::Vector3d.new(sign, 0, 0)]
+                else # 'horizontal', 'y'
+                  [Geom::Point3d.new(0, coord.m, 0), Geom::Vector3d.new(0, sign, 0)]
+                end
+
+        sp = model.active_entities.add_section_plane(plane)
+        sp.name = name if sp.respond_to?(:name=)
+        sp.symbol = symbol if sp.respond_to?(:symbol=)
+        sp.activate if activate
+        model.rendering_options['DisplaySectionPlanes'] = true if params['show_plane_symbol']
+        model.rendering_options['DisplaySectionCuts'] = true
+        { action: 'create', name: name, symbol: symbol, orientation: orient, coord_m: coord, active: sp.active?, persistent_id: sp.persistent_id }
+
+      when 'activate'
+        target = params.fetch('name').to_s
+        sp = model.active_entities.grep(Sketchup::SectionPlane).find { |s| (s.respond_to?(:name) && s.name.casecmp?(target)) || s.persistent_id.to_s == target }
+        raise ArgumentError, "SectionPlane not found: #{target}" unless sp
+
+        sp.activate
+        model.rendering_options['DisplaySectionCuts'] = true
+        { action: 'activate', name: sp.name, active: sp.active? }
+
+      when 'delete'
+        target = params['name'].to_s
+        planes = model.active_entities.grep(Sketchup::SectionPlane)
+        removed = 0
+        planes.each do |sp|
+          next unless target.empty? || (sp.respond_to?(:name) && sp.name.casecmp?(target)) || sp.persistent_id.to_s == target
+
+          sp.erase!
+          removed += 1
+        end
+        { action: 'delete', removed: removed }
+
+      else
+        raise ArgumentError, "Unknown section_plane action '#{action}'. Valid: create, list, activate, delete"
+      end
+    end
+
+    def cmd_audit_ergonomics_collisions(params)
+      min_walkway_m = (params['min_walkway_m'] || 0.80).to_f
+      ignore_tags = (params['ignore_tags'] || %w[01_ARQ_PISO 01_ARQ_TECHO 05_ARQ_COTAS]).map(&:upcase)
+
+      items = []
+      model.active_entities.each do |ent|
+        next unless ent.is_a?(Sketchup::Group) || ent.is_a?(Sketchup::ComponentInstance)
+        next if ent.hidden?
+
+        tag_name = ent.layer ? ent.layer.name.to_s : 'Untagged'
+        next if ignore_tags.include?(tag_name.upcase)
+
+        bb = ent.bounds
+        next if bb.empty?
+
+        items << {
+          name: ent.name.empty? ? "(unnamed_#{ent.persistent_id})" : ent.name,
+          tag: tag_name,
+          is_wall: tag_name.upcase.include?('MURO') || ent.name.upcase.include?('MURO'),
+          min_x: to_m(bb.min.x),
+          max_x: to_m(bb.max.x),
+          min_y: to_m(bb.min.y),
+          max_y: to_m(bb.max.y),
+          min_z: to_m(bb.min.z),
+          max_z: to_m(bb.max.z)
+        }
+      end
+
+      collisions = []
+      tight_clearances = []
+      floating_items = []
+
+      # 1. Floating furniture check
+      items.each do |it|
+        next if it[:is_wall]
+
+        name_up = it[:name].upcase
+        next if WALL_MOUNT_KEYWORDS.any? { |kw| name_up.include?(kw) }
+        next if it[:tag].upcase.include?('ILUM')
+
+        if it[:min_z] > 0.03
+          # Check if resting on top of another item
+          supported = items.any? do |other|
+            next false if other.equal?(it)
+
+            ov_x = [it[:max_x], other[:max_x]].min - [it[:min_x], other[:min_x]].max
+            ov_y = [it[:max_y], other[:max_y]].min - [it[:min_y], other[:min_y]].max
+            ov_x > 0.05 && ov_y > 0.05 && (it[:min_z] - other[:max_z]).abs <= 0.03
+          end
+          unless supported
+            floating_items << { name: it[:name], min_z_m: it[:min_z].round(3), note: 'Floating above floor with no supporting furniture underneath.' }
+          end
+        end
+      end
+
+      # 2. Pairwise 3D AABB collision & tight ergonomic walkway check
+      n = items.length
+      (0...n).each do |i|
+        a = items[i]
+        ((i + 1)...n).each do |j|
+          b = items[j]
+          next if a[:is_wall] && b[:is_wall]
+
+          a_rug = RUG_OR_MAT_KEYWORDS.any? { |kw| a[:name].upcase.include?(kw) }
+          b_rug = RUG_OR_MAT_KEYWORDS.any? { |kw| b[:name].upcase.include?(kw) }
+          next if a_rug || b_rug
+
+          ov_x = [a[:max_x], b[:max_x]].min - [a[:min_x], b[:min_x]].max
+          ov_y = [a[:max_y], b[:max_y]].min - [a[:min_y], b[:min_y]].max
+          ov_z = [a[:max_z], b[:max_z]].min - [a[:min_z], b[:min_z]].max
+
+          # Real 3D interpenetration (> 3 cm in all 3 axes)
+          if ov_x > 0.03 && ov_y > 0.03 && ov_z > 0.03
+            collisions << {
+              entity_a: a[:name],
+              entity_b: b[:name],
+              overlap_m: [ov_x.round(3), ov_y.round(3), ov_z.round(3)]
+            }
+          elsif !a[:is_wall] && !b[:is_wall] && ov_z > 0.15
+            # Horizontal gap between two loose/built-in pieces that face each other
+            gap_x = ov_x < 0 ? -ov_x : 0.0
+            gap_y = ov_y < 0 ? -ov_y : 0.0
+            facing_x = ov_y > 0.35 && gap_x > 0.12 && gap_x < min_walkway_m
+            facing_y = ov_x > 0.35 && gap_y > 0.12 && gap_y < min_walkway_m
+            if facing_x || facing_y
+              gap_val = facing_x ? gap_x : gap_y
+              # Ignore intentional coffee-table-to-sofa 0.35..0.55 m ergonomic reach zone
+              pair_names = "#{a[:name]} #{b[:name]}".upcase
+              is_coffee_sofa = pair_names.include?('SOFA') && (pair_names.include?('CENTRO') || pair_names.include?('COFFEE'))
+              is_chair_desk = (pair_names.include?('SILLA') || pair_names.include?('CHAIR')) && (pair_names.include?('ESCRITORIO') || pair_names.include?('MESA') || pair_names.include?('DESK'))
+              next if is_coffee_sofa || is_chair_desk
+
+              tight_clearances << {
+                entity_a: a[:name],
+                entity_b: b[:name],
+                clearance_m: gap_val.round(3),
+                recommended_min_m: min_walkway_m
+              }
+            end
+          end
+        end
+      end
+
+      status = if !collisions.empty?
+                 'FAIL'
+               elsif !tight_clearances.empty? || !floating_items.empty?
+                 'WARN'
+               else
+                 'PASS'
+               end
+
+      {
+        status: status,
+        entities_audited: items.length,
+        min_walkway_m: min_walkway_m,
+        collisions_count: collisions.length,
+        collisions: collisions.first(20),
+        tight_clearances_count: tight_clearances.length,
+        tight_clearances: tight_clearances.first(20),
+        floating_items_count: floating_items.length,
+        floating_items: floating_items.first(20)
+      }
+    end
+  end
+end

@@ -27,7 +27,21 @@ module InteriorCadMcp
     def start
       return if running?
 
-      @tcp_server = TCPServer.new(@host, @port)
+      base_port = @port
+      last_err = nil
+      (0..9).each do |offset|
+        candidate = base_port + offset
+        begin
+          @tcp_server = TCPServer.new(@host, candidate)
+          @port = candidate
+          break
+        rescue Errno::EADDRINUSE => e
+          last_err = e
+          next
+        end
+      end
+      raise(last_err || 'No free TCP port in bridge range') unless @tcp_server
+
       @clients = []
       @buffers = {}
       @timer_id = UI.start_timer(POLL_INTERVAL_SEC, true) { poll_once }

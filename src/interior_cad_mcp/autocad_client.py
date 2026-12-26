@@ -122,8 +122,35 @@ def _wall_rect_poly(
     ]
 
 
+_COM_BUSY_HRESULTS = (-2147418111, -2147417846)  # RPC_E_CALL_REJECTED, RPC_E_SERVERCALL_RETRYLATER
+
+
+def _com_retry(fn: Any, retries: int = 6, base_delay: float = 0.30) -> Any:
+    """Retry Windows COM calls when AutoCAD is momentarily busy (e.g. user clicked or panned)."""
+    last_exc: Exception | None = None
+    for attempt in range(retries):
+        try:
+            return fn()
+        except Exception as exc:
+            last_exc = exc
+            msg = str(exc)
+            hresult = getattr(exc, "hresult", None)
+            is_busy = (
+                hresult in _COM_BUSY_HRESULTS
+                or any(str(code) in msg for code in _COM_BUSY_HRESULTS)
+                or "rejected by callee" in msg.lower()
+                or "server is busy" in msg.lower()
+            )
+            if not is_busy or attempt >= retries - 1:
+                raise
+            time.sleep(base_delay * (attempt + 1))
+    if last_exc:  # pragma: no cover
+        raise last_exc
+    return None
+
+
 class AutoCADClient:
-    """Bridges to live AutoCAD 2024 on Windows (COM) and clean 2D DXF authoring via ezdxf."""
+    """Bridges to live AutoCAD 2024 on Windows (COM with anti-busy retry) and clean 2D DXF authoring via ezdxf."""
 
     def _get_com_app(self) -> Any:
         if platform.system() != "Windows":
@@ -146,10 +173,10 @@ class AutoCADClient:
             pass
 
         try:
-            return win32com.client.GetActiveObject("AutoCAD.Application")
+            return _com_retry(lambda: win32com.client.GetActiveObject("AutoCAD.Application"))
         except Exception:
             try:
-                app = win32com.client.Dispatch("AutoCAD.Application")
+                app = _com_retry(lambda: win32com.client.Dispatch("AutoCAD.Application"))
                 app.Visible = True
                 return app
             except Exception as exc:
@@ -866,28 +893,28 @@ class AutoCADClient:
         except Exception:
             pass
 
-        doc = app.Documents.Open(str(dxf_path.resolve()))
+        doc = _com_retry(lambda: app.Documents.Open(str(dxf_path.resolve())))
         time.sleep(0.6)
 
         if empty_default_doc is not None:
             try:
-                empty_default_doc.Close(False)
+                _com_retry(lambda: empty_default_doc.Close(False))
             except Exception:
                 pass
 
         # Ensure Model Space is Top 2D Wireframe before switching to Paper Space Layout
         try:
             doc.ActiveSpace = 1  # acModelSpace
-            doc.SendCommand("-VIEW _TOP _VSCURRENT _2 _ZOOM _E ")
+            _com_retry(lambda: doc.SendCommand("-VIEW _TOP _VSCURRENT _2 _ZOOM _E "))
             time.sleep(0.3)
         except Exception:
             pass
 
         # Save natively as ONE single .dwg file (64 = ac2018_dwg)
         try:
-            doc.SaveAs(str(dwg_path.resolve()), 64)
+            _com_retry(lambda: doc.SaveAs(str(dwg_path.resolve()), 64))
         except Exception:
-            doc.SaveAs(str(dwg_path.resolve()))
+            _com_retry(lambda: doc.SaveAs(str(dwg_path.resolve())))
 
         # Switch to the Paper Space Layout tab so the user sees the framed A3/A2 sheet with all viewports
         layout_activated = False
@@ -897,7 +924,7 @@ class AutoCADClient:
             doc.MSpace = False
             layout_activated = True
             time.sleep(0.3)
-            doc.SendCommand("_ZOOM _E ")
+            _com_retry(lambda: doc.SendCommand("_ZOOM _E "))
             try:
                 app.ZoomExtents()
             except Exception:
@@ -948,7 +975,7 @@ class AutoCADClient:
         resolved = str(pdf_path.resolve())
 
         app = self._get_com_app()
-        doc = app.ActiveDocument
+        doc = _com_retry(lambda: app.ActiveDocument)
         if layout_name:
             try:
                 doc.ActiveLayout = doc.Layouts.Item(layout_name)
@@ -981,7 +1008,7 @@ class AutoCADClient:
             layout.StandardScale = 0  # acScaleToFit
             layout.CenterPlot = True
             layout.PlotRotation = 0  # Landscape (0 deg for wide media)
-            doc.Plot.PlotToFile(resolved, "DWG To PDF.pc3")
+            _com_retry(lambda: doc.Plot.PlotToFile(resolved, "DWG To PDF.pc3"))
             return {
                 "exported_pdf": True,
                 "path": resolved,
@@ -991,7 +1018,7 @@ class AutoCADClient:
             }
         except Exception:
             escaped = resolved.replace("\\", "/")
-            doc.SendCommand(f'-EXPORT _PDF _C _E _Y "{escaped}"\n')
+            _com_retry(lambda: doc.SendCommand(f'-EXPORT _PDF _C _E _Y "{escaped}"\n'))
             time.sleep(1.0)
             return {
                 "exported_pdf": pdf_path.exists(),
@@ -1004,7 +1031,7 @@ class AutoCADClient:
 
     def setup_layers_live(self) -> dict[str, Any]:
         app = self._get_com_app()
-        doc = app.ActiveDocument
+        doc = _com_retry(lambda: app.ActiveDocument)
         created = []
         for name, spec in INTERIOR_LAYERS.items():
             try:
@@ -1017,7 +1044,7 @@ class AutoCADClient:
 
     def send_command_live(self, command: str) -> dict[str, Any]:
         app = self._get_com_app()
-        doc = app.ActiveDocument
+        doc = _com_retry(lambda: app.ActiveDocument)
         cmd = command if command.endswith((" ", "\n")) else f"{command}\n"
-        doc.SendCommand(cmd)
+        _com_retry(lambda: doc.SendCommand(cmd))
         return {"active_document": doc.Name, "sent": command}

@@ -1,4 +1,4 @@
-"""Unified MCP server (v0.7.0) for SketchUp 2025 (+ LayOut Vector HLR), AutoCAD 2024 (Multi-Sheet Single-DWG, 2D Blocks, External Plan Ingestion, Visual QA), and Gemini Rendering."""
+"""Unified MCP server (v1.0.0 — 42 lean tools) for SketchUp 2025 (+ LayOut Vector HLR & Multi-Instance), AutoCAD 2024 (Multi-Sheet Single-DWG, 2D Blocks, External Plan Ingestion, Visual QA, Melamine Cutlist & Budget), and Gemini Rendering."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ except ImportError:  # pragma: no cover - compatibility with mcp 1.x
     from mcp.server.fastmcp import FastMCP as _MCPServer  # type: ignore[no-redef]
 
 from .autocad_client import AutoCADClient
+from .boq_budget import compute_melamine_cutlist, compute_preliminary_budget
 from .cad_qa import audit_all_layouts, audit_dxf_quality, render_pdf_to_png
 from .config import Settings
 from .external_plan import lift_plan_to_sketchup, parse_external_plan
@@ -52,9 +53,17 @@ def _as_json(data: Any) -> str:
 
 
 @mcp.tool()
-def su_ping() -> str:
-    """Verify connection to SketchUp 2025 Ruby MCP Bridge and get active model info."""
-    return _as_json(su.call("ping"))
+def su_ping(discover_all: bool = False, switch_port: int | None = None) -> str:
+    """Verify SketchUp 2025 Ruby MCP Bridge connection, discover multiple open SketchUp instances (`discover_all=True`), or switch active port (`switch_port=9877`)."""
+    out: dict[str, Any] = {}
+    if switch_port is not None:
+        out["switched"] = su.switch_port(switch_port)
+    if discover_all:
+        out["instances"] = su.discover_instances()
+        return _as_json(out)
+    out["ping"] = su.call("ping")
+    out["active_port"] = su.port
+    return _as_json(out)
 
 
 @mcp.tool()
@@ -83,15 +92,14 @@ def su_inspect_model_deep(max_depth: int = 2) -> str:
 
 
 @mcp.tool()
-def su_create_tag(name: str) -> str:
-    """Create or ensure a SketchUp Tag (layer) exists."""
-    return _as_json(su.call("create_tag", {"name": name}))
-
-
-@mcp.tool()
-def su_set_tag_visibility(name: str, visible: bool) -> str:
-    """Show or hide a SketchUp Tag (layer) cleanly."""
-    return _as_json(su.call("set_tag_visibility", {"name": name, "visible": visible}))
+def su_manage_tag(name: str, action: str = "create") -> str:
+    """Create, show, or hide a SketchUp Tag (layer). `action`: `create`, `show`, `hide`."""
+    act = action.strip().lower()
+    if act == "create":
+        return _as_json(su.call("create_tag", {"name": name}))
+    if act in ("show", "hide"):
+        return _as_json(su.call("set_tag_visibility", {"name": name, "visible": act == "show"}))
+    raise ValueError(f"Unknown su_manage_tag action '{action}'. Use: create, show, hide.")
 
 
 @mcp.tool()
@@ -431,117 +439,107 @@ def su_capture_viewport(
 
 
 @mcp.tool()
-def su_extract_2d_plan(
-    exclude_tags: list[str] | None = None,
-) -> str:
-    """Extract clean flat 2D (Z=0) architectural wall, opening, and furniture footprints from SketchUp."""
-    params: dict[str, Any] = {}
-    if exclude_tags is not None:
-        params["exclude_tags"] = exclude_tags
-    return _as_json(su.call("extract_2d_plan", params))
-
-
-@mcp.tool()
-def su_export_2d_dxf(
-    scene_name: str | None = None,
-    filename: str | None = None,
-) -> str:
-    """Export a raw DXF file from SketchUp (note: prefer su_extract_2d_plan + acad_build_2d_plan_from_sketchup for clean flat 2D plans)."""
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    fname = filename or f"{_slug(scene_name or 'plan')}_{stamp}.dxf"
-    if not fname.lower().endswith(".dxf"):
-        fname += ".dxf"
-    out_path = settings.output_dir / "dxf" / fname
-    return _as_json(
-        su.call(
-            "export_2d_dxf",
-            {
-                "scene_name": scene_name,
-                "output_path": str(out_path),
-            },
-        )
-    )
-
-
-@mcp.tool()
-def su_export_dwg(
-    scene_name: str | None = None,
-    filename: str | None = None,
-) -> str:
-    """Export a native .dwg file directly from SketchUp 2025 Pro."""
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    fname = filename or f"{_slug(scene_name or 'model')}_{stamp}.dwg"
-    if not fname.lower().endswith(".dwg"):
-        fname += ".dwg"
-    out_path = settings.output_dir / "dwg" / fname
-    return _as_json(
-        su.call(
-            "export_dwg",
-            {
-                "scene_name": scene_name,
-                "output_path": str(out_path),
-            },
-        )
-    )
-
-
-@mcp.tool()
-def su_extract_2d_elevation(
+def su_extract_2d_view(
+    view_type: str = "plan",
     direction: str = "north",
-    depth_slice_m: float | None = None,
-    exclude_tags: list[str] | None = None,
-) -> str:
-    """Extract a flat 2D interior elevation (XZ/YZ projection) from SketchUp looking north/south/east/west.
-
-    Optional `depth_slice_m` filters only elements within that distance of the target wall (e.g., 1.2 m
-    for a focal TV wall or kitchen run).
-    """
-    params: dict[str, Any] = {"direction": direction}
-    if depth_slice_m is not None:
-        params["depth_slice_m"] = depth_slice_m
-    if exclude_tags is not None:
-        params["exclude_tags"] = exclude_tags
-    return _as_json(su.call("extract_2d_elevation", params))
-
-
-@mcp.tool()
-def su_extract_2d_section(
     orientation: str = "horizontal",
     look_direction: str | None = None,
     cut_coord_m: float | None = None,
+    depth_slice_m: float | None = None,
     label: str | None = None,
     exclude_tags: list[str] | None = None,
 ) -> str:
-    """Extract a true architectural 2D section cut (horizontal A-A' or vertical B-B') from SketchUp 2025.
-
-    Separates sliced structural walls/slabs (`is_cut=True`) from projected background furniture/carpentry.
-    """
-    params: dict[str, Any] = {"orientation": orientation}
-    if look_direction:
-        params["look_direction"] = look_direction
-    if cut_coord_m is not None:
-        params["cut_coord_m"] = cut_coord_m
-    if label:
-        params["label"] = label
+    """Extract clean flat 2D architectural geometry from SketchUp 2025. `view_type`: `plan`, `elevation`, or `section`."""
+    vt = view_type.strip().lower()
+    params: dict[str, Any] = {}
     if exclude_tags is not None:
         params["exclude_tags"] = exclude_tags
-    return _as_json(su.call("extract_2d_section", params))
+    if vt == "plan":
+        return _as_json(su.call("extract_2d_plan", params))
+    if vt == "elevation":
+        params["direction"] = direction
+        if depth_slice_m is not None:
+            params["depth_slice_m"] = depth_slice_m
+        return _as_json(su.call("extract_2d_elevation", params))
+    if vt == "section":
+        params["orientation"] = orientation
+        if look_direction:
+            params["look_direction"] = look_direction
+        if cut_coord_m is not None:
+            params["cut_coord_m"] = cut_coord_m
+        if label:
+            params["label"] = label
+        return _as_json(su.call("extract_2d_section", params))
+    raise ValueError(f"Unknown view_type '{view_type}'. Use: plan, elevation, section.")
+
+
+@mcp.tool()
+def su_export_cad(
+    format: str = "dxf",
+    filename: str | None = None,
+    scene_name: str | None = None,
+    scenes: list[str] | None = None,
+    paper_size: str = "A3",
+    scale: int = 50,
+    export_pdf: bool = True,
+    export_dwg: bool = False,
+) -> str:
+    """Export from SketchUp 2025 Pro: `format` = `dxf`, `dwg`, `layout_vector` (native LayOut HLR), or `layout_hybrid`."""
+    fmt = format.strip().lower()
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    if fmt in ("layout_vector", "layout_hybrid"):
+        out_dir = settings.output_dir / "layout"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        base = _slug(filename or "proyecto_hlr")
+        return _as_json(
+            su.call(
+                "export_layout_vector",
+                {
+                    "output_dir": str(out_dir),
+                    "base_name": f"{base}_{stamp}",
+                    "scenes": scenes or ([scene_name] if scene_name else []),
+                    "paper_size": paper_size,
+                    "scale": scale,
+                    "render_mode": "hybrid" if fmt == "layout_hybrid" else "vector",
+                    "export_pdf": export_pdf,
+                    "export_dwg": export_dwg,
+                },
+            )
+        )
+    if fmt == "dwg":
+        fname = filename or f"{_slug(scene_name or 'model')}_{stamp}.dwg"
+        if not fname.lower().endswith(".dwg"):
+            fname += ".dwg"
+        out_path = settings.output_dir / "dwg" / fname
+        return _as_json(su.call("export_dwg", {"scene_name": scene_name, "output_path": str(out_path)}))
+    if fmt == "dxf":
+        fname = filename or f"{_slug(scene_name or 'plan')}_{stamp}.dxf"
+        if not fname.lower().endswith(".dxf"):
+            fname += ".dxf"
+        out_path = settings.output_dir / "dxf" / fname
+        return _as_json(su.call("export_2d_dxf", {"scene_name": scene_name, "output_path": str(out_path)}))
+    raise ValueError(f"Unknown format '{format}'. Use: dxf, dwg, layout_vector, layout_hybrid.")
 
 
 @mcp.tool()
 def su_compute_takeoff_boq(
     export_csv_filename: str | None = None,
+    include_budget: bool = False,
+    currency: str = "PEN",
+    include_ceiling_drywall: bool = True,
+    led_cove_ml: float = 0.0,
+    lighting_points: int = 6,
+    contingency_pct: float = 10.0,
+    include_igv: bool = False,
 ) -> str:
-    """Compute automatic architectural quantity takeoff (metrado BOQ) from SketchUp: floor/ceiling m2, net wall paint m2, baseboard ml, openings, and furniture inventory.
-
-    Always exports an Excel-ready CSV file under OUTPUT_DIR/metrados/.
-    """
+    """Compute SketchUp architectural quantity takeoff (BOQ CSV) + optional Peruvian preliminary budget CSV (`include_budget=True`, PEN S/ or USD $) using editable `precios_unitarios.json`."""
     boq = su.call("compute_takeoff_boq", {})
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     fname = export_csv_filename or f"metrado_boq_{stamp}.csv"
     if not fname.lower().endswith(".csv"):
         fname += ".csv"
-    csv_path = settings.output_dir / "metrados" / fname
+    metrados_dir = settings.output_dir / "metrados"
+    csv_path = metrados_dir / fname
     csv_path.parent.mkdir(parents=True, exist_ok=True)
 
     summary = boq.get("summary") or {}
@@ -580,82 +578,211 @@ def su_compute_takeoff_boq(
             ])
 
     boq["csv_path"] = str(csv_path)
+
+    if include_budget:
+        # Normalize SketchUp BOQ keys for compute_preliminary_budget
+        norm_boq = {
+            "summary": {
+                "floor_area_m2": summary.get("floor_area_m2", 0.0),
+                "ceiling_area_m2": summary.get("ceiling_area_m2", 0.0),
+                "net_wall_paint_area_m2": summary.get("walls_net_paint_area_m2", summary.get("net_wall_paint_area_m2", 0.0)),
+                "net_baseboard_length_ml": summary.get("baseboard_perimeter_ml", summary.get("net_baseboard_length_ml", 0.0)),
+            },
+            "openings_schedule": boq.get("openings") or boq.get("openings_schedule") or [],
+        }
+        boq["budget"] = compute_preliminary_budget(
+            boq_data=norm_boq,
+            catalog_path=metrados_dir / "precios_unitarios.json",
+            output_csv_path=metrados_dir / f"presupuesto_{_slug(currency)}_{stamp}.csv",
+            currency=currency,
+            include_ceiling_drywall=include_ceiling_drywall,
+            led_cove_ml=led_cove_ml,
+            lighting_points=lighting_points,
+            contingency_pct=contingency_pct,
+            include_igv=include_igv,
+        )
+
     return _as_json(boq)
 
 
 @mcp.tool()
-def su_add_dimension_3d(
-    start_m: list[float],
-    end_m: list[float],
+def su_dimensions_3d(
+    action: str = "add",
+    start_m: list[float] | None = None,
+    end_m: list[float] | None = None,
     offset_m: list[float] | None = None,
     tag: str = "05_ARQ_COTAS",
 ) -> str:
-    """Add a native 3D linear dimension in SketchUp placed on a dedicated hideable tag (`05_ARQ_COTAS`)."""
-    return _as_json(
-        su.call(
-            "add_dimension_3d",
-            {
-                "start_m": start_m,
-                "end_m": end_m,
-                "offset_m": offset_m or [0.0, 0.0, 0.25],
-                "tag": tag,
-            },
+    """Manage toggleable SketchUp 3D dimensions on `05_ARQ_COTAS`. `action`: `add` (requires `start_m` & `end_m`), `show`, `hide`, or `clear`."""
+    act = action.strip().lower()
+    if act == "add":
+        if not start_m or not end_m:
+            raise ValueError("action='add' requires start_m and end_m [x, y, z] coordinates in meters.")
+        return _as_json(
+            su.call(
+                "add_dimension_3d",
+                {
+                    "start_m": start_m,
+                    "end_m": end_m,
+                    "offset_m": offset_m or [0.0, 0.0, 0.25],
+                    "tag": tag,
+                },
+            )
         )
-    )
+    if act in ("show", "hide", "clear"):
+        return _as_json(
+            su.call(
+                "toggle_dimensions",
+                {
+                    "visible": act == "show",
+                    "tag": tag,
+                    "clear": act == "clear",
+                },
+            )
+        )
+    raise ValueError(f"Unknown su_dimensions_3d action '{action}'. Use: add, show, hide, clear.")
 
 
 @mcp.tool()
-def su_toggle_dimensions(
-    visible: bool,
-    tag: str = "05_ARQ_COTAS",
-    clear: bool = False,
+def su_create_profile_extrusion(
+    name: str,
+    path_points_m: list[list[float]],
+    profile_preset: str = "baseboard",
+    profile_2d_m: list[list[float]] | None = None,
+    closed_loop: bool = False,
+    width_scale: float = 1.0,
+    height_scale: float = 1.0,
+    tag: str = "03_CARPINTERIA",
+    color_hex: str | None = None,
 ) -> str:
-    """Show or hide all SketchUp 3D dimensions on `05_ARQ_COTAS` in one click (set clear=True to delete them)."""
-    return _as_json(
-        su.call(
-            "toggle_dimensions",
-            {
-                "visible": visible,
-                "tag": tag,
-                "clear": clear,
-            },
-        )
-    )
+    """Create a SketchUp 2025 Follow-Me architectural extrusion (baseboards/zócalos, crown moldings, LED coves, bullnose countertops, fluted slats, or custom 2D profile).
 
-
-@mcp.tool()
-def su_export_layout_vector(
-    base_name: str = "proyecto_hlr",
-    scenes: list[str] | None = None,
-    paper_size: str = "A3",
-    scale: int = 50,
-    render_mode: str = "vector",
-    export_pdf: bool = True,
-    export_dwg: bool = False,
-) -> str:
-    """Export SketchUp 2025 Pro scenes through native LayOut Ruby API with true Vector/Hybrid Hidden Line Removal (HLR).
-
-    Produces a calibrated `.layout` document + optional crisp vector `.pdf`/`.dwg` with zero back-face wireframe bleed
-    under `OUTPUT_DIR/layout/`. `render_mode` accepts `"vector"` (pure CAD hidden-line removal) or `"hybrid"` (textures + crisp vector edges).
+    Built-in `profile_preset` values: `baseboard`/`zocalo`, `crown_molding`/`cornisa`, `led_cove`/`foseado_led`, `countertop_bullnose`/`encimera`, `slat`/`liston`.
     """
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    out_dir = settings.output_dir / "layout"
-    out_dir.mkdir(parents=True, exist_ok=True)
+    payload: dict[str, Any] = {
+        "name": name,
+        "path_points_m": path_points_m,
+        "profile_preset": profile_preset,
+        "closed_loop": closed_loop,
+        "width_scale": width_scale,
+        "height_scale": height_scale,
+        "tag": tag,
+    }
+    if profile_2d_m:
+        payload["profile_2d_m"] = profile_2d_m
+    if color_hex:
+        payload["color_hex"] = color_hex
+    return _as_json(su.call("create_profile_extrusion", payload))
+
+
+@mcp.tool()
+def su_solid_boolean_or_niche(
+    operation: str,
+    target_name: str,
+    tool_name: str | None = None,
+    result_name: str | None = None,
+    offset_m: float = 0.50,
+    width_m: float = 0.80,
+    height_m: float = 0.45,
+    sill_m: float = 1.10,
+    depth_m: float = 0.10,
+    side: str = "front",
+    color_hex: str | None = None,
+) -> str:
+    """Perform SketchUp 2025 Pro Solid Boolean (`union`, `subtract`, `intersect`) OR carve a `recessed_niche` into a wall (with automatic fallback if wall is non-manifold)."""
+    payload: dict[str, Any] = {
+        "operation": operation,
+        "target_name": target_name,
+        "offset_m": offset_m,
+        "width_m": width_m,
+        "height_m": height_m,
+        "sill_m": sill_m,
+        "depth_m": depth_m,
+        "side": side,
+    }
+    if tool_name:
+        payload["tool_name"] = tool_name
+    if result_name:
+        payload["result_name"] = result_name
+    if color_hex:
+        payload["color_hex"] = color_hex
+    return _as_json(su.call("solid_boolean_or_niche", payload))
+
+
+@mcp.tool()
+def su_edit_group_interior(
+    entity_name: str,
+    action: str = "list_children",
+    z_local_m: float | None = None,
+    x_local_m: float | None = None,
+    thickness_m: float = 0.018,
+    inset_m: float = 0.018,
+    target_width_m: float | None = None,
+    target_depth_m: float | None = None,
+    target_height_m: float | None = None,
+    child_name: str | None = None,
+    color_hex: str | None = None,
+) -> str:
+    """Non-destructively inspect or edit inside an existing SketchUp group/component (`list_children`, `add_shelf`, `add_vertical_divider`, `resize_bounds`, `recolor_child`)."""
+    payload: dict[str, Any] = {
+        "entity_name": entity_name,
+        "action": action,
+        "thickness_m": thickness_m,
+        "inset_m": inset_m,
+    }
+    for k, v in (
+        ("z_local_m", z_local_m),
+        ("x_local_m", x_local_m),
+        ("target_width_m", target_width_m),
+        ("target_depth_m", target_depth_m),
+        ("target_height_m", target_height_m),
+        ("child_name", child_name),
+        ("color_hex", color_hex),
+    ):
+        if v is not None:
+            payload[k] = v
+    return _as_json(su.call("edit_group_interior", payload))
+
+
+@mcp.tool()
+def su_manage_section_plane(
+    action: str = "create",
+    name: str = "Corte_AA",
+    symbol: str = "A",
+    orientation: str = "horizontal",
+    coord_m: float = 1.50,
+    flip: bool = False,
+    activate: bool = True,
+    show_plane_symbol: bool = False,
+) -> str:
+    """Create, list, activate, or delete native SketchUp 2025 `SectionPlane` objects (`horizontal`, `vertical_x`, `plan`)."""
     return _as_json(
         su.call(
-            "export_layout_vector",
+            "manage_section_plane",
             {
-                "output_dir": str(out_dir),
-                "base_name": f"{_slug(base_name)}_{stamp}",
-                "scenes": scenes or [],
-                "paper_size": paper_size,
-                "scale": scale,
-                "render_mode": render_mode,
-                "export_pdf": export_pdf,
-                "export_dwg": export_dwg,
+                "action": action,
+                "name": name,
+                "symbol": symbol,
+                "orientation": orientation,
+                "coord_m": coord_m,
+                "flip": flip,
+                "activate": activate,
+                "show_plane_symbol": show_plane_symbol,
             },
         )
     )
+
+
+@mcp.tool()
+def su_audit_ergonomics_collisions(
+    min_walkway_m: float = 0.80,
+    ignore_tags: list[str] | None = None,
+) -> str:
+    """Audit the active SketchUp 2025 model for 3D furniture/wall collisions, tight walkways (< `min_walkway_m`), and floating items."""
+    payload: dict[str, Any] = {"min_walkway_m": min_walkway_m}
+    if ignore_tags is not None:
+        payload["ignore_tags"] = ignore_tags
+    return _as_json(su.call("audit_ergonomics_collisions", payload))
 
 
 @mcp.tool()
@@ -688,20 +815,59 @@ def acad_status() -> str:
 
 
 @mcp.tool()
-def acad_setup_interior_layers(
+def acad_dxf_utility(
+    action: str = "setup_layers",
     dxf_path: str | None = None,
     apply_to_live_autocad: bool = False,
+    rectangles: list[dict[str, Any]] | None = None,
+    lines: list[dict[str, Any]] | None = None,
+    labels: list[dict[str, Any]] | None = None,
+    dimensions: list[dict[str, Any]] | None = None,
+    project_name: str = "PROYECTO DE DISENO INTERIOR",
+    sheet_title: str = "PLANTA DE DISTRIBUCION AMOBLADA",
+    sheet_code: str = "A-01",
+    paper_size: str = "A3",
+    scale: int = 50,
+    designer: str = "ARQUITECTURA E INTERIORISMO",
 ) -> str:
-    """Create standard interior architecture layers and ARCH_METROS dimension style."""
-    result: dict[str, Any] = {}
-    if dxf_path:
-        result["dxf"] = acad.setup_layers_dxf(Path(dxf_path).expanduser().resolve())
-    if apply_to_live_autocad:
-        result["live_autocad"] = acad.setup_layers_live()
-    if not result:
-        default_dxf = settings.output_dir / "dxf" / "interior_plan.dxf"
-        result["dxf"] = acad.setup_layers_dxf(default_dxf)
-    return _as_json(result)
+    """Low-level DXF utility: `action` = `setup_layers`, `add_elements` (walls/lines/labels/dims), or `add_title_block`."""
+    act = action.strip().lower()
+    if act == "setup_layers":
+        result: dict[str, Any] = {}
+        if dxf_path:
+            result["dxf"] = acad.setup_layers_dxf(Path(dxf_path).expanduser().resolve())
+        if apply_to_live_autocad:
+            result["live_autocad"] = acad.setup_layers_live()
+        if not result:
+            result["dxf"] = acad.setup_layers_dxf(settings.output_dir / "dxf" / "interior_plan.dxf")
+        return _as_json(result)
+    if act == "add_elements":
+        if not dxf_path:
+            raise ValueError("action='add_elements' requires dxf_path.")
+        return _as_json(
+            acad.add_plan_elements_dxf(
+                dxf_path=Path(dxf_path).expanduser().resolve(),
+                rectangles=rectangles,
+                lines=lines,
+                labels=labels,
+                dimensions=dimensions,
+            )
+        )
+    if act == "add_title_block":
+        if not dxf_path:
+            raise ValueError("action='add_title_block' requires dxf_path.")
+        return _as_json(
+            acad.add_sheet_title_block_dxf(
+                dxf_path=Path(dxf_path).expanduser().resolve(),
+                project_name=project_name,
+                sheet_title=sheet_title,
+                sheet_code=sheet_code,
+                paper_size=paper_size,
+                scale=scale,
+                designer=designer,
+            )
+        )
+    raise ValueError(f"Unknown acad_dxf_utility action '{action}'. Use: setup_layers, add_elements, add_title_block.")
 
 
 @mcp.tool()
@@ -715,12 +881,7 @@ def acad_build_2d_plan_from_sketchup(
     save_dwg_filename: str | None = None,
     exclude_tags: list[str] | None = None,
 ) -> str:
-    """One-step clean flat 2D (Z=0) architectural plan from SketchUp 2025 -> AutoCAD 2024 (.dwg).
-
-    Extracts flat 2D walls, doors/windows, and furniture from SketchUp (zero 3D tilt, zero shadows),
-    applies proportional metric ARCH_METROS dimensions (2 decimals) outside the walls, and inserts
-    directly into the open AutoCAD 2024 drawing (optionally saving natively as .dwg).
-    """
+    """Standalone flat 2D (Z=0) architectural plan from SketchUp 2025 -> AutoCAD 2024 (.dwg) (prefer `acad_build_master_project_dwg` for full sheets)."""
     params: dict[str, Any] = {}
     if exclude_tags is not None:
         params["exclude_tags"] = exclude_tags
@@ -756,53 +917,6 @@ def acad_build_2d_plan_from_sketchup(
 
 
 @mcp.tool()
-def acad_add_plan_elements_dxf(
-    dxf_path: str,
-    rectangles: list[dict[str, Any]] | None = None,
-    lines: list[dict[str, Any]] | None = None,
-    labels: list[dict[str, Any]] | None = None,
-    dimensions: list[dict[str, Any]] | None = None,
-) -> str:
-    """Add 2D walls/furniture rectangles, lines, proportional labels, and ARCH_METROS dimensions to a DXF plan (METERS)."""
-    return _as_json(
-        acad.add_plan_elements_dxf(
-            dxf_path=Path(dxf_path).expanduser().resolve(),
-            rectangles=rectangles,
-            lines=lines,
-            labels=labels,
-            dimensions=dimensions,
-        )
-    )
-
-
-@mcp.tool()
-def acad_insert_plan_into_active_dwg(
-    plan_path: str,
-    insert_x: float = 0.0,
-    insert_y: float = 0.0,
-    explode: bool = True,
-) -> str:
-    """Insert a 2D DXF/DWG plan directly into the user's currently open Drawing in AutoCAD 2024 (Top 2D Wireframe view)."""
-    return _as_json(
-        acad.insert_plan_into_active_dwg(
-            plan_path=Path(plan_path).expanduser().resolve(),
-            insert_x=insert_x,
-            insert_y=insert_y,
-            explode=explode,
-        )
-    )
-
-
-@mcp.tool()
-def acad_save_active_as_dwg(filename: str) -> str:
-    """Save the active AutoCAD 2024 drawing natively as a .dwg file under OUTPUT_DIR/dwg/ (or absolute path)."""
-    candidate = Path(filename)
-    if not candidate.is_absolute():
-        candidate = settings.output_dir / "dwg" / filename
-    return _as_json(acad.save_active_as_dwg(candidate))
-
-
-@mcp.tool()
 def acad_build_2d_elevation_from_sketchup(
     direction: str = "north",
     title: str | None = None,
@@ -813,7 +927,7 @@ def acad_build_2d_elevation_from_sketchup(
     insert_y: float = 0.0,
     save_dwg_filename: str | None = None,
 ) -> str:
-    """One-step interior 2D elevation (XZ/YZ projection) from SketchUp 2025 -> AutoCAD 2024 (.dwg) for carpentry/TV/kitchen walls."""
+    """Standalone interior 2D elevation (XZ/YZ projection) from SketchUp 2025 -> AutoCAD 2024 (.dwg)."""
     params: dict[str, Any] = {"direction": direction}
     if depth_slice_m is not None:
         params["depth_slice_m"] = depth_slice_m
@@ -846,30 +960,6 @@ def acad_build_2d_elevation_from_sketchup(
         except Exception as exc:
             out["autocad_live_note"] = str(exc)
     return _as_json(out)
-
-
-@mcp.tool()
-def acad_add_title_block(
-    dxf_path: str,
-    project_name: str = "PROYECTO DE DISENO INTERIOR",
-    sheet_title: str = "PLANTA DE DISTRIBUCION AMOBLADA",
-    sheet_code: str = "A-01",
-    paper_size: str = "A3",
-    scale: int = 50,
-    designer: str = "ARQUITECTURA E INTERIORISMO",
-) -> str:
-    """Wrap a 2D DXF plan/elevation with an architectural A3/A2/A1 border and cajetin (title block)."""
-    return _as_json(
-        acad.add_sheet_title_block_dxf(
-            dxf_path=Path(dxf_path).expanduser().resolve(),
-            project_name=project_name,
-            sheet_title=sheet_title,
-            sheet_code=sheet_code,
-            paper_size=paper_size,
-            scale=scale,
-            designer=designer,
-        )
-    )
 
 
 @mcp.tool()
@@ -1127,143 +1217,231 @@ def acad_visual_qa_sheet(
 
 
 @mcp.tool()
-def acad_export_active_to_pdf(
-    filename: str | None = None,
+def acad_live_action(
+    action: str,
+    file_path: str | None = None,
+    command: str | None = None,
+    insert_x: float = 0.0,
+    insert_y: float = 0.0,
+    explode: bool = True,
     paper_size: str = "A3",
     layout_name: str | None = None,
 ) -> str:
-    """Plot/export the active AutoCAD 2024 drawing (or specific Paper Space Layout) directly to PDF under OUTPUT_DIR/pdf/."""
+    """Control live AutoCAD 2024 on Windows (COM with anti-busy retry). `action`: `open`, `insert`, `save_dwg`, `export_pdf`, or `send_command`."""
+    act = action.strip().lower()
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    fname = filename or f"lamina_{stamp}.pdf"
-    candidate = Path(fname)
-    if not candidate.is_absolute():
-        candidate = settings.output_dir / "pdf" / fname
-    return _as_json(acad.export_active_to_pdf(candidate, paper_size=paper_size, layout_name=layout_name))
+    if act == "open":
+        if not file_path:
+            raise ValueError("action='open' requires file_path.")
+        return _as_json(acad.open_dxf_in_autocad(Path(file_path).expanduser().resolve()))
+    if act == "insert":
+        if not file_path:
+            raise ValueError("action='insert' requires file_path.")
+        return _as_json(
+            acad.insert_plan_into_active_dwg(
+                plan_path=Path(file_path).expanduser().resolve(),
+                insert_x=insert_x,
+                insert_y=insert_y,
+                explode=explode,
+            )
+        )
+    if act == "save_dwg":
+        fname = file_path or f"proyecto_{stamp}.dwg"
+        candidate = Path(fname)
+        if not candidate.is_absolute():
+            candidate = settings.output_dir / "dwg" / fname
+        return _as_json(acad.save_active_as_dwg(candidate))
+    if act == "export_pdf":
+        fname = file_path or f"lamina_{stamp}.pdf"
+        candidate = Path(fname)
+        if not candidate.is_absolute():
+            candidate = settings.output_dir / "pdf" / fname
+        return _as_json(acad.export_active_to_pdf(candidate, paper_size=paper_size, layout_name=layout_name))
+    if act == "send_command":
+        if not command:
+            raise ValueError("action='send_command' requires command.")
+        return _as_json(acad.send_command_live(command))
+    raise ValueError(f"Unknown acad_live_action '{action}'. Use: open, insert, save_dwg, export_pdf, send_command.")
 
 
 @mcp.tool()
-def acad_open_dxf_live(dxf_path: str) -> str:
-    """Open a DXF/DWG file inside AutoCAD 2024 on Windows 11 and switch to Top 2D Wireframe view."""
-    return _as_json(acad.open_dxf_in_autocad(Path(dxf_path).expanduser().resolve()))
+def cad_melamine_cutlist_and_budget(
+    furniture_specs: list[dict[str, Any]] | None = None,
+    from_active_sketchup: bool = False,
+    project_name: str = "carpinteria",
+    respect_grain: bool = False,
+    include_preliminary_budget: bool = True,
+    currency: str = "PEN",
+    include_igv: bool = False,
+    led_cove_ml: float = 0.0,
+    lighting_points: int = 6,
+) -> str:
+    """Compute 18 mm melamine cutlist, 2D 2.44x1.83 m sheet optimization, tapacanto (2 mm / 0.45 mm) ml, PNG cutting diagram, and optional Peruvian budget CSV (PEN S/ or USD $).
 
+    Pass `furniture_specs` (e.g. `[{"name": "Librero", "width_m": 2.4, "depth_m": 0.35, "height_m": 2.2, "shelves": 4, "vertical_dividers": 2, "doors": 2}]`)
+    OR set `from_active_sketchup=True` to auto-extract carpentry items & room BOQ directly from SketchUp 2025!
+    """
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    slug = _slug(project_name)
+    metrados_dir = settings.output_dir / "metrados"
+    metrados_dir.mkdir(parents=True, exist_ok=True)
 
-@mcp.tool()
-def acad_send_command(command: str) -> str:
-    """Send a native AutoCAD command string to the active AutoCAD 2024 document (Windows COM)."""
-    return _as_json(acad.send_command_live(command))
+    specs = list(furniture_specs or [])
+    boq_raw: dict[str, Any] | None = None
+
+    if from_active_sketchup or not specs:
+        boq_raw = su.call("compute_takeoff_boq", {})
+        if not specs:
+            for item in boq_raw.get("furniture") or []:
+                nm = str(item.get("name", ""))
+                tag = str(item.get("tag", "")).upper()
+                if "CARPINT" in tag or any(
+                    k in nm.upper() for k in ("LIBRERO", "ESCRITORIO", "CLOSET", "MUEBLE", "TV", "COCINA", "REPOSTERO", "ESTANT", "CREDENZA")
+                ):
+                    specs.append(
+                        {
+                            "name": nm,
+                            "width_m": float(item.get("width_m") or 1.20),
+                            "depth_m": float(item.get("depth_m") or 0.45),
+                            "height_m": float(item.get("height_m") or 0.80),
+                        }
+                    )
+
+    if not specs:
+        raise ValueError("No melamine furniture specs provided or detected in SketchUp.")
+
+    cutlist = compute_melamine_cutlist(
+        furniture_specs=specs,
+        output_csv_path=metrados_dir / f"despiece_melamina_{slug}_{stamp}.csv",
+        diagram_png_path=metrados_dir / f"plan_corte_{slug}_{stamp}.png",
+        respect_grain=respect_grain,
+    )
+
+    out: dict[str, Any] = {"melamine_cutlist": cutlist}
+    if include_preliminary_budget:
+        summary = (boq_raw or {}).get("summary") or {}
+        norm_boq = {
+            "summary": {
+                "floor_area_m2": summary.get("floor_area_m2", 0.0),
+                "ceiling_area_m2": summary.get("ceiling_area_m2", 0.0),
+                "net_wall_paint_area_m2": summary.get("walls_net_paint_area_m2", 0.0),
+                "net_baseboard_length_ml": summary.get("baseboard_perimeter_ml", 0.0),
+            },
+            "openings_schedule": (boq_raw or {}).get("openings") or [],
+        }
+        out["budget"] = compute_preliminary_budget(
+            boq_data=norm_boq,
+            catalog_path=metrados_dir / "precios_unitarios.json",
+            output_csv_path=metrados_dir / f"presupuesto_{slug}_{_slug(currency)}_{stamp}.csv",
+            currency=currency,
+            include_ceiling_drywall=bool(boq_raw),
+            led_cove_ml=led_cove_ml,
+            lighting_points=lighting_points if boq_raw else 0,
+            melamine_summary=cutlist,
+            include_igv=include_igv,
+        )
+
+    return _as_json(out)
 
 
 # =============================================================================
-# GOOGLE GEMINI IMAGE API (NANO BANANA) POST-RENDER TOOLS
+# GOOGLE GEMINI IMAGE API (NANO BANANA) POST-RENDER TOOL
 # =============================================================================
 
 
 @mcp.tool()
-def render_perspective_gemini(
-    viewport_image_path: str,
-    instructions: str,
+def render_interior_gemini(
+    mode: str = "perspective",
+    viewport_image_path: str | None = None,
+    anchor_render_path: str | None = None,
+    instructions: str = "",
     style: str = "modern contemporary warm minimalism",
     lighting: str = "soft natural daylight with warm indirect LED accents",
     reference_image_paths: list[str] | None = None,
-    output_filename: str | None = None,
-    preserve_geometry: bool = True,
-) -> str:
-    """Generate a photorealistic interior render from a SketchUp PNG screenshot via Google Gemini Image API."""
-    src = Path(viewport_image_path).expanduser().resolve()
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    fname = output_filename or f"render_{_slug(src.stem)}_{stamp}.png"
-    out_path = settings.output_dir / "renders" / fname
-    refs = [Path(p).expanduser().resolve() for p in (reference_image_paths or [])]
-
-    return _as_json(
-        renderer.render_from_viewport(
-            viewport_image_path=src,
-            instructions=instructions,
-            output_path=out_path,
-            style=style,
-            lighting=lighting,
-            reference_images=refs,
-            preserve_geometry=preserve_geometry,
-        )
-    )
-
-
-@mcp.tool()
-def render_relight_existing(
-    anchor_render_path: str,
-    lighting_instructions: str,
-    viewport_image_path: str | None = None,
-    extra_instructions: str = "",
-    output_filename: str | None = None,
-) -> str:
-    """Relight an already-approved photorealistic render (e.g. Day -> Night) while locking 100% of furniture, decor, and plant details."""
-    anchor = Path(anchor_render_path).expanduser().resolve()
-    vp = Path(viewport_image_path).expanduser().resolve() if viewport_image_path else None
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    fname = output_filename or f"relight_{_slug(anchor.stem)}_{stamp}.png"
-    out_path = settings.output_dir / "renders" / fname
-
-    return _as_json(
-        renderer.relight_from_anchor(
-            anchor_render_path=anchor,
-            lighting_instructions=lighting_instructions,
-            output_path=out_path,
-            viewport_image_path=vp,
-            extra_instructions=extra_instructions,
-        )
-    )
-
-
-@mcp.tool()
-def render_style_variations(
-    viewport_image_path: str,
-    base_instructions: str,
-    variants: list[dict[str, str]],
-    reference_image_paths: list[str] | None = None,
+    variants: list[dict[str, str]] | None = None,
     lock_to_first_render: bool = True,
+    preserve_geometry: bool = True,
+    output_filename: str | None = None,
 ) -> str:
-    """Render lighting or style variants from one SketchUp perspective in batch.
+    """Photorealistic interior rendering via Google Gemini Image API (`mode` = `perspective`, `relight`, or `variations`).
 
-    When `lock_to_first_render=True` (default), Variant 1 renders from the SketchUp viewport and
-    Variants 2..N chain off Variant 1 via `relight_from_anchor` so every plant leaf, wood grain,
-    vase, curtain fold, and furniture piece stays 100% visually consistent between Day & Night renders.
+    - `perspective`: Render a SketchUp viewport PNG with geometry lock.
+    - `relight`: Relight an approved `anchor_render_path` (e.g. Day -> Night) while locking 100% of furniture/decor.
+    - `variations`: Batch render lighting/style `variants` chained off Variant 1 when `lock_to_first_render=True`.
     """
-    src = Path(viewport_image_path).expanduser().resolve()
-    refs = [Path(p).expanduser().resolve() for p in (reference_image_paths or [])]
+    m = mode.strip().lower()
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    outputs = []
-    anchor_path: Path | None = None
+    refs = [Path(p).expanduser().resolve() for p in (reference_image_paths or [])]
 
-    for idx, var in enumerate(variants, start=1):
-        vname = _slug(var.get("name", f"variant_{idx}"))
-        out_path = settings.output_dir / "renders" / f"render_{_slug(src.stem)}_{vname}_{stamp}.png"
-        extra = var.get("extra_instructions", "")
-
-        if idx == 1 or not lock_to_first_render or anchor_path is None:
-            combined = f"{base_instructions}. {extra}".strip()
-            res = renderer.render_from_viewport(
+    if m == "perspective":
+        if not viewport_image_path:
+            raise ValueError("mode='perspective' requires viewport_image_path.")
+        src = Path(viewport_image_path).expanduser().resolve()
+        fname = output_filename or f"render_{_slug(src.stem)}_{stamp}.png"
+        out_path = settings.output_dir / "renders" / fname
+        return _as_json(
+            renderer.render_from_viewport(
                 viewport_image_path=src,
-                instructions=combined,
+                instructions=instructions,
                 output_path=out_path,
-                style=var.get("style", "modern contemporary warm minimalism"),
-                lighting=var.get("lighting", "soft natural daylight"),
+                style=style,
+                lighting=lighting,
                 reference_images=refs,
-                preserve_geometry=True,
+                preserve_geometry=preserve_geometry,
             )
-            if idx == 1:
-                anchor_path = out_path
-        else:
-            lighting_desc = var.get("lighting", "warm evening interior lighting with 3000K indirect LEDs")
-            res = renderer.relight_from_anchor(
-                anchor_render_path=anchor_path,
-                lighting_instructions=lighting_desc,
-                output_path=out_path,
-                viewport_image_path=src,
-                extra_instructions=extra,
-            )
-        outputs.append({"variant": vname, **res})
+        )
 
-    return _as_json({"count": len(outputs), "locked_to_anchor": lock_to_first_render, "renders": outputs})
+    if m == "relight":
+        if not anchor_render_path:
+            raise ValueError("mode='relight' requires anchor_render_path.")
+        anchor = Path(anchor_render_path).expanduser().resolve()
+        vp = Path(viewport_image_path).expanduser().resolve() if viewport_image_path else None
+        fname = output_filename or f"relight_{_slug(anchor.stem)}_{stamp}.png"
+        out_path = settings.output_dir / "renders" / fname
+        return _as_json(
+            renderer.relight_from_anchor(
+                anchor_render_path=anchor,
+                lighting_instructions=lighting,
+                output_path=out_path,
+                viewport_image_path=vp,
+                extra_instructions=instructions,
+            )
+        )
+
+    if m == "variations":
+        if not viewport_image_path or not variants:
+            raise ValueError("mode='variations' requires viewport_image_path and non-empty variants list.")
+        src = Path(viewport_image_path).expanduser().resolve()
+        outputs = []
+        anchor_p: Path | None = None
+        for idx, var in enumerate(variants, start=1):
+            vname = _slug(var.get("name", f"variant_{idx}"))
+            out_path = settings.output_dir / "renders" / f"render_{_slug(src.stem)}_{vname}_{stamp}.png"
+            extra = var.get("extra_instructions", "")
+            if idx == 1 or not lock_to_first_render or anchor_p is None:
+                res = renderer.render_from_viewport(
+                    viewport_image_path=src,
+                    instructions=f"{instructions}. {extra}".strip(),
+                    output_path=out_path,
+                    style=var.get("style", style),
+                    lighting=var.get("lighting", lighting),
+                    reference_images=refs,
+                    preserve_geometry=preserve_geometry,
+                )
+                if idx == 1:
+                    anchor_p = out_path
+            else:
+                res = renderer.relight_from_anchor(
+                    anchor_render_path=anchor_p,
+                    lighting_instructions=var.get("lighting", "warm evening interior lighting with 3000K indirect LEDs"),
+                    output_path=out_path,
+                    viewport_image_path=src,
+                    extra_instructions=extra,
+                )
+            outputs.append({"variant": vname, **res})
+        return _as_json({"count": len(outputs), "locked_to_anchor": lock_to_first_render, "renders": outputs})
+
+    raise ValueError(f"Unknown render_interior_gemini mode '{mode}'. Use: perspective, relight, variations.")
 
 
 def main() -> None:

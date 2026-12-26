@@ -57,6 +57,39 @@ class SketchUpClient:
 
         return resp.get("result", {})
 
+    def switch_port(self, new_port: int) -> dict[str, Any]:
+        """Switch the active target port to another running SketchUp 2025 instance."""
+        prev = self.port
+        self.port = int(new_port)
+        return {"previous_port": prev, "active_port": self.port, "host": self.host}
+
+    def discover_instances(
+        self,
+        port_start: int = 9876,
+        port_end: int = 9885,
+        probe_timeout_sec: float = 0.35,
+    ) -> list[dict[str, Any]]:
+        """Scan local ports for all running SketchUp 2025 MCP Bridge instances."""
+        found: list[dict[str, Any]] = []
+        for p in range(port_start, port_end + 1):
+            probe = SketchUpClient(host=self.host, port=p, timeout_sec=probe_timeout_sec)
+            try:
+                info = probe.call("ping")
+                found.append(
+                    {
+                        "host": self.host,
+                        "port": p,
+                        "active_target": p == self.port,
+                        "model_title": info.get("model_title", ""),
+                        "model_path": info.get("model_path", ""),
+                        "sketchup_version": info.get("sketchup_version", ""),
+                        "bridge_version": info.get("bridge_version", ""),
+                    }
+                )
+            except SketchUpBridgeError:
+                continue
+        return found
+
     @staticmethod
     def _recv_line(sock: socket.socket) -> str:
         chunks: list[bytes] = []

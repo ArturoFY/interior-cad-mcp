@@ -57,13 +57,20 @@ El instalador hace automáticamente:
 
 ---
 
-## Herramientas MCP expuestas (v0.7.0 — 50 tools)
+## Herramientas MCP expuestas (v1.0.0 — 42 tools consolidadas)
 
 | Módulo | Herramientas |
 | :--- | :--- |
-| **SketchUp 2025 + LayOut HLR (`su_*`)** | `su_ping`, `su_get_model_info`, `su_list_entities`, `su_get_selection`, `su_inspect_model_deep`, `su_create_tag`, `su_set_tag_visibility`, `su_save_model`, `su_create_room_shell`, `su_create_wall`, `su_cut_opening`, `su_create_box_furniture`, `su_transform_entity`, `su_clear_non_structural`, `su_list_skp_library`, `su_place_skp_component`, `su_save_entity_to_library`, `su_apply_material`, `su_create_scene_camera`, `su_capture_viewport`, `su_extract_2d_plan`, `su_extract_2d_elevation`, `su_extract_2d_section`, `su_compute_takeoff_boq`, `su_add_dimension_3d`, `su_toggle_dimensions`, `su_export_2d_dxf`, `su_export_dwg`, `su_export_layout_vector`, `su_delete_entity`, `su_undo`, `su_run_ruby`, `su_build_3d_from_external_plan` |
-| **AutoCAD 2024 Multi-Lámina, Planos Externos & Visual QA (`acad_*` / `cad_*`)** | `acad_status`, `acad_setup_interior_layers`, `acad_build_master_project_dwg`, `acad_build_2d_plan_from_sketchup`, `acad_build_2d_elevation_from_sketchup`, `acad_add_title_block`, `acad_add_plan_elements_dxf`, `acad_insert_plan_into_active_dwg`, `acad_save_active_as_dwg`, `acad_export_active_to_pdf`, `acad_open_dxf_live`, `acad_send_command`, `cad_parse_external_plan`, `acad_visual_qa_sheet` |
-| **Google Gemini Render (`render_*`)** | `render_perspective_gemini`, `render_relight_existing`, `render_style_variations` |
+| **SketchUp 2025 + Modeling Pro + LayOut HLR (`su_*`)** | `su_ping` (multi-instancia), `su_get_model_info`, `su_list_entities`, `su_get_selection`, `su_inspect_model_deep`, `su_manage_tag`, `su_save_model`, `su_create_room_shell`, `su_create_wall`, `su_cut_opening`, `su_create_box_furniture`, `su_create_profile_extrusion` (Follow-Me), `su_solid_boolean_or_niche`, `su_edit_group_interior`, `su_transform_entity`, `su_clear_non_structural`, `su_list_skp_library`, `su_place_skp_component`, `su_save_entity_to_library`, `su_apply_material`, `su_create_scene_camera`, `su_capture_viewport`, `su_extract_2d_view`, `su_manage_section_plane`, `su_audit_ergonomics_collisions`, `su_compute_takeoff_boq` (+ presupuesto), `su_dimensions_3d`, `su_export_cad` (`dxf`/`dwg`/`layout_vector`/`layout_hybrid`), `su_build_3d_from_external_plan`, `su_delete_entity`, `su_undo`, `su_run_ruby` |
+| **AutoCAD 2024 Multi-Lámina, Planos Externos, Visual QA & Melamina (`acad_*` / `cad_*`)** | `acad_status`, `acad_dxf_utility`, `acad_build_master_project_dwg` (`A-01`, `A-02` Cielo Raso, `A-03` Carpintería, `S-01` Seguridad INDECI), `acad_build_2d_plan_from_sketchup`, `acad_build_2d_elevation_from_sketchup`, `acad_live_action`, `cad_parse_external_plan`, `acad_visual_qa_sheet`, `cad_melamine_cutlist_and_budget` |
+| **Google Gemini Render (`render_*`)** | `render_interior_gemini` (`perspective` / `relight` / `variations`) |
+
+## Empaquetar extensión `.rbz` oficial para SketchUp
+
+```bash
+python scripts/build_rbz.py
+# Genera dist/interior_cad_mcp_bridge_v1.0.0.rbz
+```
 
 ## Tests locales
 
