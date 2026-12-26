@@ -1,4 +1,4 @@
-"""Smoke test verifying MCP server v1.0.0 loads cleanly and exposes exact 42 lean consolidated tools."""
+"""Smoke test verifying MCP server v1.1.0 loads cleanly and exposes exact 43 lean consolidated tools."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import asyncio
 from interior_cad_mcp.server import mcp
 
 
-def test_mcp_server_registers_all_v100_tools():
+def test_mcp_server_registers_all_v110_tools():
     tools = asyncio.run(mcp.list_tools())
     names = {t.name for t in tools}
 
@@ -57,9 +57,11 @@ def test_mcp_server_registers_all_v100_tools():
         "cad_melamine_cutlist_and_budget",
         # Google Gemini Image API (1 unified tool)
         "render_interior_gemini",
+        # Client 3D Showcase Portal Publisher (1 unified tool)
+        "cad_publish_client_portal",
     }
     missing = expected - names
     extra = names - expected
     assert not missing, f"Missing MCP tools: {missing}"
     assert not extra, f"Unexpected MCP tools: {extra}"
-    assert len(names) == 42
+    assert len(names) == 43

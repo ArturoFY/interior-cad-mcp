@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Admin — Portal 3D Studio</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/studio.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img id="brandLogo" class="brand-logo hidden" alt="Logo" />
+      <div id="brandMark" class="brand-mark">3D</div>
+      <div>
+        <div id="brandName" class="brand-title">ATELIER 3D STUDIO</div>
+        <div class="brand-sub">Panel de Administracion</div>
+      </div>
+    </div>
+    <button id="btnLogout" class="btn sm hidden">Cerrar Sesion</button>
+  </header>
+
+  <!-- Admin Login -->
+  <section id="loginGate" class="center-gate">
+    <div class="gate-card">
+      <div style="font-size:11px; text-transform:uppercase; letter-spacing:0.14em; color:var(--accent); margin-bottom:8px;">Administracion</div>
+      <h1 style="font-size:22px; margin-bottom:8px;">Iniciar Sesion</h1>
+      <p style="color:var(--muted); font-size:13px; margin-bottom:18px;">Gestiona proyectos, visibilidad de presupuestos, PINs, comentarios y marca del estudio.</p>
+      <form id="loginForm" style="display:flex; flex-direction:column; gap:10px;">
+        <input id="adminPass" type="password" placeholder="Contrasena de administrador" required />
+        <button class="btn primary" type="submit">Entrar al Panel</button>
+      </form>
+      <div id="loginErr" style="color:var(--danger); font-size:12px; margin-top:10px;"></div>
+    </div>
+  </section>
+
+  <!-- Admin Dashboard -->
+  <main id="adminMain" class="container hidden">
+    <div class="tabs">
+      <button class="btn sm active" data-tab="projects">Proyectos Publicados</button>
+      <button class="btn sm" data-tab="comments">Comentarios &amp; Aprobaciones</button>
+      <button class="btn sm" data-tab="branding">Marca del Estudio</button>
+    </div>
+
+    <!-- Tab 1: Projects -->
+    <section id="tabProjects">
+      <div id="statsGrid" class="metrics-grid"></div>
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title"><span class="dot"></span> Gestion de Proyectos</div>
+          <button id="btnRefresh" class="btn sm">Actualizar</button>
+        </div>
+        <div id="projectsList"></div>
+      </div>
+    </section>
+
+    <!-- Tab 2: Comments -->
+    <section id="tabComments" class="hidden">
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title"><span class="dot"></span> Bandeja de Comentarios de Clientes</div>
+        </div>
+        <div id="adminCommentsList"></div>
+      </div>
+    </section>
+
+    <!-- Tab 3: Branding -->
+    <section id="tabBranding" class="hidden">
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title"><span class="dot"></span> Identidad y Branding del Estudio</div>
+        </div>
+        <form id="brandingForm" class="form-grid" style="margin-bottom:18px;">
+          <div class="field">
+            <label>Nombre del Estudio</label>
+            <input id="bName" type="text" placeholder="ATELIER 3D STUDIO" required />
+          </div>
+          <div class="field">
+            <label>Subtitulo / Especialidad</label>
+            <input id="bTagline" type="text" placeholder="Arquitectura & Diseno Interior 3D" />
+          </div>
+          <div class="field">
+            <label>WhatsApp de Contacto (con codigo pais, ej. +51999888777)</label>
+            <input id="bWhatsapp" type="text" placeholder="+51..." />
+          </div>
+          <div class="field">
+            <label>Color de Acento del Portal</label>
+            <input id="bAccent" type="color" value="#d69630" style="height:40px; padding:4px;" />
+          </div>
+          <div style="grid-column:1 / -1;">
+            <button class="btn primary" type="submit">Guardar Branding</button>
+          </div>
+        </form>
+
+        <hr style="border:none; border-top:1px solid var(--border); margin:18px 0;" />
+
+        <form id="logoForm" style="display:flex; flex-wrap:wrap; gap:10px; align-items:center;">
+          <label style="font-size:13px; color:var(--muted);">Logo del Estudio (PNG / SVG):</label>
+          <input id="logoFile" type="file" accept=".png,.svg,.jpg,.jpeg,.webp" style="width:auto;" required />
+          <button class="btn sm" type="submit">Subir Logo</button>
+        </form>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/static/admin.js"></script>
+</body>
+</html>

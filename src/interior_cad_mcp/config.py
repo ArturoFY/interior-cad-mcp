@@ -22,6 +22,8 @@ class Settings:
     gemini_api_key: str
     gemini_image_model: str
     cad_template_path: Path | None = None
+    portal_url: str = ""
+    portal_publish_token: str = ""
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -44,4 +46,6 @@ class Settings:
                 "GEMINI_IMAGE_MODEL", "gemini-nano-banana-3"
             ).strip(),
             cad_template_path=Path(tpl_raw).expanduser().resolve() if tpl_raw else None,
+            portal_url=os.environ.get("PORTAL_URL", "").strip().rstrip("/"),
+            portal_publish_token=os.environ.get("PORTAL_PUBLISH_TOKEN", "").strip(),
         )

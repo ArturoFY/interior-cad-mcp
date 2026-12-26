@@ -22,6 +22,7 @@ module InteriorCadMcp
       extract_2d_section
       compute_takeoff_boq
       audit_ergonomics_collisions
+      extract_web_mesh
       capture_viewport
       export_2d_dxf
       export_dwg

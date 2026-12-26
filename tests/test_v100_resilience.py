@@ -86,9 +86,11 @@ def test_build_rbz_extension_archive(tmp_path: Path):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
 
+    from interior_cad_mcp import __version__
+
     rbz = mod.build_rbz(repo_root=repo_root, output_dir=tmp_path)
     assert rbz.exists()
-    assert rbz.name == "interior_cad_mcp_bridge_v1.0.0.rbz"
+    assert rbz.name == f"interior_cad_mcp_bridge_v{__version__}.rbz"
     with zipfile.ZipFile(rbz, "r") as zf:
         names = set(zf.namelist())
     assert {

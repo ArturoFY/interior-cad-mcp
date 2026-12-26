@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Portal de Proyectos 3D</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/studio.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img id="brandLogo" class="brand-logo hidden" alt="Logo" />
+      <div id="brandMark" class="brand-mark">3D</div>
+      <div>
+        <div id="brandName" class="brand-title">ATELIER 3D STUDIO</div>
+        <div id="brandTagline" class="brand-sub">Arquitectura &amp; Diseno Interior 3D</div>
+      </div>
+    </div>
+    <a class="btn sm" href="/admin">Panel Admin</a>
+  </header>
+
+  <main class="center-gate">
+    <div class="gate-card">
+      <div style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.14em; color: var(--accent); margin-bottom: 10px;">Presentacion Interactiva</div>
+      <h1 style="font-size: 24px; margin-bottom: 10px;">Portal de Clientes 3D</h1>
+      <p style="color: var(--muted); font-size: 13px; margin-bottom: 22px;">
+        Abre el enlace privado que recibiste por WhatsApp o ingresa el codigo de tu proyecto.
+      </p>
+      <form id="jumpForm" style="display: flex; gap: 8px;">
+        <input id="slugInput" type="text" placeholder="ej. estudio-ninos-2026" required />
+        <button class="btn primary" type="submit">Abrir</button>
+      </form>
+    </div>
+  </main>
+
+  <script>
+    fetch('/api/branding').then(r => r.json()).then(b => {
+      document.getElementById('brandName').textContent = b.studio_name || 'ATELIER 3D STUDIO';
+      document.getElementById('brandTagline').textContent = b.tagline || '';
+      if (b.accent_color) document.documentElement.style.setProperty('--accent', b.accent_color);
+      if (b.logo_url) {
+        const img = document.getElementById('brandLogo');
+        img.src = b.logo_url;
+        img.classList.remove('hidden');
+        document.getElementById('brandMark').classList.add('hidden');
+      }
+      document.title = (b.studio_name || 'Portal 3D') + ' — Proyectos';
+    }).catch(() => {});
+
+    document.getElementById('jumpForm').addEventListener('submit', e => {
+      e.preventDefault();
+      const slug = document.getElementById('slugInput').value.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-');
+      if (slug) window.location.href = '/p/' + slug;
+    });
+  </script>
+</body>
+</html>

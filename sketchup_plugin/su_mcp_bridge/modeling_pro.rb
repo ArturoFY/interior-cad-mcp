@@ -494,5 +494,86 @@ module InteriorCadMcp
         floating_items: floating_items.first(20)
       }
     end
+
+    def cmd_extract_web_mesh(params)
+      exclude_tags = (params['exclude_tags'] || %w[05_ARQ_COTAS]).map(&:upcase)
+      hide_ceiling = params.key?('hide_ceiling') ? !!params['hide_ceiling'] : false
+      exclude_tags << '01_ARQ_TECHO' if hide_ceiling && !exclude_tags.include?('01_ARQ_TECHO')
+      max_tris = (params['max_triangles'] || 80_000).to_i
+
+      buckets = {}
+      tri_total = 0
+
+      collect_faces = lambda do |ents, parent_tr, parent_mat, parent_tag, depth|
+        return if depth > 6 || tri_total >= max_tris
+
+        ents.each do |e|
+          break if tri_total >= max_tris
+          next if e.respond_to?(:hidden?) && e.hidden?
+
+          lyr = e.respond_to?(:layer) && e.layer ? e.layer.name.to_s : parent_tag
+          next if e.respond_to?(:layer) && e.layer && !e.layer.visible?
+          next if exclude_tags.include?(lyr.upcase)
+
+          if e.is_a?(Sketchup::Group) || e.is_a?(Sketchup::ComponentInstance)
+            sub_mat = e.material || parent_mat
+            sub_tr = parent_tr * e.transformation
+            sub_ents = e.respond_to?(:entities) ? e.entities : e.definition.entities
+            collect_faces.call(sub_ents, sub_tr, sub_mat, lyr, depth + 1)
+          elsif e.is_a?(Sketchup::Face)
+            mat = e.material || e.back_material || parent_mat
+            hex = '#D6D2CB'
+            alpha = 1.0
+            if mat && mat.respond_to?(:color) && mat.color
+              c = mat.color
+              hex = format('#%02X%02X%02X', c.red, c.green, c.blue)
+              alpha = mat.alpha.to_f.round(2) if mat.respond_to?(:alpha)
+            end
+
+            bkey = "#{lyr}|#{hex}|#{alpha}"
+            bucket = (buckets[bkey] ||= { name: lyr, color_hex: hex, alpha: alpha, vertices: [], indices: [] })
+
+            pm = e.mesh(0)
+            base_idx = bucket[:vertices].length
+            pm.points.each do |pt|
+              wp = pt.transform(parent_tr)
+              bucket[:vertices] << [wp.x.to_m.round(4), wp.y.to_m.round(4), wp.z.to_m.round(4)]
+            end
+            pm.polygons.each do |poly|
+              next unless poly.length >= 3
+              break if tri_total >= max_tris
+
+              i0 = poly[0].abs - 1
+              i1 = poly[1].abs - 1
+              i2 = poly[2].abs - 1
+              bucket[:indices].push(base_idx + i0, base_idx + i1, base_idx + i2)
+              tri_total += 1
+            end
+          end
+        end
+      end
+
+      collect_faces.call(model.active_entities, Geom::Transformation.new, nil, 'Model', 0)
+
+      cameras = model.pages.map do |pg|
+        cam = pg.camera
+        next nil unless cam
+
+        eye = cam.eye
+        tgt = cam.target
+        {
+          name: pg.name,
+          fov_deg: cam.perspective? ? cam.fov.round(1) : 45.0,
+          eye_m: [eye.x.to_m.round(3), eye.y.to_m.round(3), eye.z.to_m.round(3)],
+          target_m: [tgt.x.to_m.round(3), tgt.y.to_m.round(3), tgt.z.to_m.round(3)]
+        }
+      end.compact
+
+      {
+        meshes: buckets.values,
+        triangles_total: tri_total,
+        cameras: cameras
+      }
+    end
   end
 end

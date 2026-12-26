@@ -1,4 +1,4 @@
-"""Unified MCP server (v1.0.0 — 42 lean tools) for SketchUp 2025 (+ LayOut Vector HLR & Multi-Instance), AutoCAD 2024 (Multi-Sheet Single-DWG, 2D Blocks, External Plan Ingestion, Visual QA, Melamine Cutlist & Budget), and Gemini Rendering."""
+"""Unified MCP server (v1.1.0 — 43 lean tools) for SketchUp 2025 (+ LayOut HLR, Web GLB & Multi-Instance), AutoCAD 2024 (Multi-Sheet DWG, 2D Blocks, External Plans, Visual QA, Melamine & Budget), Gemini Rendering, and VPS Client 3D Portal."""
 
 from __future__ import annotations
 
@@ -20,7 +20,9 @@ from .cad_qa import audit_all_layouts, audit_dxf_quality, render_pdf_to_png
 from .config import Settings
 from .external_plan import lift_plan_to_sketchup, parse_external_plan
 from .gemini_render import GeminiRenderer
+from .glb_exporter import build_glb_from_sketchup_mesh
 from .master_sheet import build_master_project_dxf
+from .portal_publisher import publish_project_to_portal, save_local_portal_bundle
 from .sketchup_client import SketchUpClient
 
 settings = Settings.from_env()
@@ -1442,6 +1444,131 @@ def render_interior_gemini(
         return _as_json({"count": len(outputs), "locked_to_anchor": lock_to_first_render, "renders": outputs})
 
     raise ValueError(f"Unknown render_interior_gemini mode '{mode}'. Use: perspective, relight, variations.")
+
+
+# =============================================================================
+# CLIENT 3D SHOWCASE PORTAL PUBLISHER (v1.1.0 — 1 unified tool)
+# =============================================================================
+
+
+@mcp.tool()
+def cad_publish_client_portal(
+    project_slug: str,
+    title: str,
+    client_name: str = "",
+    location: str = "",
+    description: str = "",
+    include_3d_from_sketchup: bool = True,
+    hide_ceiling_in_3d: bool = False,
+    model_glb_path: str | None = None,
+    render_paths: list[str] | None = None,
+    render_labels: list[str] | None = None,
+    plan_pdf_paths: list[str] | None = None,
+    plan_labels: list[str] | None = None,
+    boq_summary: dict[str, Any] | None = None,
+    budget_data: dict[str, Any] | None = None,
+    melamine_data: dict[str, Any] | None = None,
+    melamine_diagram_path: str | None = None,
+    access_pin: str | None = None,
+    show_budget: bool = False,
+    show_melamine: bool = False,
+    portal_url: str | None = None,
+    publish_token: str | None = None,
+    dry_run_local: bool = False,
+) -> str:
+    """Publish a complete 3D interactive client presentation to the self-hosted VPS Client Portal (v1.1.0).
+
+    Automatically extracts triangulated 3D meshes + saved SketchUp cameras from the active SketchUp 2025
+    model and compiles a web-ready glTF 2.0 `.glb` file (unless `model_glb_path` is provided or
+    `include_3d_from_sketchup=False`), then uploads `.glb`, Day/Night renders, PDF architectural sheets,
+    BOQ summary, and (hidden by default!) preliminary budget & melamine cutlist data to the VPS portal.
+
+    Budget & melamine visibility are strictly hidden (`show_budget=False`, `show_melamine=False`) by
+    default and can be toggled live anytime from the `/admin` dashboard.
+    Set `dry_run_local=True` to build the `.glb` and save a local preview bundle under `OUTPUT_DIR/portal_bundles/`
+    without making any network request.
+    """
+    slug = _slug(project_slug or title or "proyecto")
+    bundle_dir = settings.output_dir / "portal_bundles" / slug
+    bundle_dir.mkdir(parents=True, exist_ok=True)
+
+    resolved_glb: Path | None = None
+    extracted_cameras: list[dict[str, Any]] = []
+    glb_stats: dict[str, Any] | None = None
+
+    if model_glb_path:
+        p = Path(model_glb_path).expanduser().resolve()
+        if not p.exists():
+            raise FileNotFoundError(f"model_glb_path not found: {p}")
+        resolved_glb = p
+    elif include_3d_from_sketchup:
+        mesh_payload = su.call("extract_web_mesh", {"hide_ceiling": hide_ceiling_in_3d})
+        out_glb = bundle_dir / "model.glb"
+        glb_stats = build_glb_from_sketchup_mesh(mesh_payload, out_glb)
+        resolved_glb = out_glb
+        extracted_cameras = glb_stats.get("cameras") or []
+
+    r_paths = [Path(p).expanduser().resolve() for p in (render_paths or []) if p]
+    p_paths = [Path(p).expanduser().resolve() for p in (plan_pdf_paths or []) if p]
+    mel_diag = Path(melamine_diagram_path).expanduser().resolve() if melamine_diagram_path else None
+
+    manifest: dict[str, Any] = {
+        "slug": slug,
+        "title": title.strip() or slug,
+        "client_name": client_name.strip(),
+        "location": location.strip(),
+        "description": description.strip(),
+        "cameras": extracted_cameras,
+        "render_labels": render_labels or [],
+        "plan_labels": plan_labels or [],
+        "boq_summary": boq_summary or {},
+        "budget": budget_data,
+        "melamine": melamine_data,
+        "access_pin": access_pin,
+        "show_budget": bool(show_budget),
+        "show_melamine": bool(show_melamine),
+    }
+
+    target_url = (portal_url or settings.portal_url or "").strip()
+    target_token = (publish_token or settings.portal_publish_token or "").strip()
+
+    if dry_run_local or not target_url:
+        saved = save_local_portal_bundle(
+            output_dir=bundle_dir,
+            manifest=manifest,
+            model_glb_path=resolved_glb,
+            render_paths=r_paths,
+            plan_pdf_paths=p_paths,
+            melamine_diagram_path=mel_diag,
+        )
+        return _as_json(
+            {
+                "mode": "dry_run_local" if dry_run_local else "local_only_no_portal_url",
+                "slug": slug,
+                "glb_stats": glb_stats,
+                **saved,
+            }
+        )
+
+    res = publish_project_to_portal(
+        portal_url=target_url,
+        publish_token=target_token,
+        manifest=manifest,
+        model_glb_path=resolved_glb,
+        render_paths=r_paths,
+        plan_pdf_paths=p_paths,
+        melamine_diagram_path=mel_diag,
+    )
+    if glb_stats:
+        res["glb_stats"] = {
+            "glb_path": glb_stats.get("glb_path"),
+            "size_kb": glb_stats.get("size_kb"),
+            "triangles_count": glb_stats.get("triangles_count"),
+            "meshes_count": glb_stats.get("meshes_count"),
+            "materials_count": glb_stats.get("materials_count"),
+            "cameras_count": len(extracted_cameras),
+        }
+    return _as_json(res)
 
 
 def main() -> None:

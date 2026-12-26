@@ -1,0 +1,17 @@
+# Copy to /etc/apache2/sites-available/interior-cad-portal.conf on your Ubuntu VPS,
+# replace YOUR_SUBDOMAIN.duckdns.org, enable proxy modules + site, then run certbot --apache.
+<VirtualHost *:80>
+    ServerName YOUR_SUBDOMAIN.duckdns.org
+
+    ProxyPreserveHost On
+    ProxyRequests Off
+    LimitRequestBody 157286400
+
+    ProxyPass / http://127.0.0.1:8120/
+    ProxyPassReverse / http://127.0.0.1:8120/
+
+    RequestHeader set X-Forwarded-Proto "http"
+
+    ErrorLog ${APACHE_LOG_DIR}/interior-cad-portal-error.log
+    CustomLog ${APACHE_LOG_DIR}/interior-cad-portal-access.log combined
+</VirtualHost>

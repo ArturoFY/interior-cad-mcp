@@ -16,7 +16,9 @@ param(
     [string]$GeminiModel = "gemini-nano-banana-3",
     [string]$LibraryDir = "",
     [string]$OutputDir = "",
-    [string]$CadTemplatePath = ""
+    [string]$CadTemplatePath = "",
+    [string]$PortalUrl = "",
+    [string]$PortalPublishToken = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -102,6 +104,12 @@ if (-not [string]::IsNullOrWhiteSpace($GeminiApiKey)) {
 }
 if (-not [string]::IsNullOrWhiteSpace($CadTemplatePath)) {
     $envObj["CAD_TEMPLATE_PATH"] = $CadTemplatePath
+}
+if (-not [string]::IsNullOrWhiteSpace($PortalUrl)) {
+    $envObj["PORTAL_URL"] = $PortalUrl.TrimEnd("/")
+}
+if (-not [string]::IsNullOrWhiteSpace($PortalPublishToken)) {
+    $envObj["PORTAL_PUBLISH_TOKEN"] = $PortalPublishToken
 }
 
 $serverEntry = [ordered]@{
