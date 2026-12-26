@@ -1,4 +1,4 @@
-"""Unified MCP server (v0.6.0) for SketchUp 2025, AutoCAD 2024 (Model+Layout Master DWG, 2D Blocks, External Plan Ingestion, Visual QA), and Gemini Rendering."""
+"""Unified MCP server (v0.7.0) for SketchUp 2025 (+ LayOut Vector HLR), AutoCAD 2024 (Multi-Sheet Single-DWG, 2D Blocks, External Plan Ingestion, Visual QA), and Gemini Rendering."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ except ImportError:  # pragma: no cover - compatibility with mcp 1.x
     from mcp.server.fastmcp import FastMCP as _MCPServer  # type: ignore[no-redef]
 
 from .autocad_client import AutoCADClient
-from .cad_qa import audit_dxf_quality, render_pdf_to_png
+from .cad_qa import audit_all_layouts, audit_dxf_quality, render_pdf_to_png
 from .config import Settings
 from .external_plan import lift_plan_to_sketchup, parse_external_plan
 from .gemini_render import GeminiRenderer
@@ -624,6 +624,41 @@ def su_toggle_dimensions(
 
 
 @mcp.tool()
+def su_export_layout_vector(
+    base_name: str = "proyecto_hlr",
+    scenes: list[str] | None = None,
+    paper_size: str = "A3",
+    scale: int = 50,
+    render_mode: str = "vector",
+    export_pdf: bool = True,
+    export_dwg: bool = False,
+) -> str:
+    """Export SketchUp 2025 Pro scenes through native LayOut Ruby API with true Vector/Hybrid Hidden Line Removal (HLR).
+
+    Produces a calibrated `.layout` document + optional crisp vector `.pdf`/`.dwg` with zero back-face wireframe bleed
+    under `OUTPUT_DIR/layout/`. `render_mode` accepts `"vector"` (pure CAD hidden-line removal) or `"hybrid"` (textures + crisp vector edges).
+    """
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    out_dir = settings.output_dir / "layout"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    return _as_json(
+        su.call(
+            "export_layout_vector",
+            {
+                "output_dir": str(out_dir),
+                "base_name": f"{_slug(base_name)}_{stamp}",
+                "scenes": scenes or [],
+                "paper_size": paper_size,
+                "scale": scale,
+                "render_mode": render_mode,
+                "export_pdf": export_pdf,
+                "export_dwg": export_dwg,
+            },
+        )
+    )
+
+
+@mcp.tool()
 def su_delete_entity(entity_name: str) -> str:
     """Delete a SketchUp group or component instance by name or persistent_id."""
     return _as_json(su.call("delete_entity", {"entity_name": entity_name}))
@@ -845,6 +880,9 @@ def acad_build_master_project_dwg(
     dwg_filename: str | None = None,
     sections: list[dict[str, Any]] | None = None,
     elevations: list[dict[str, Any]] | None = None,
+    extra_sheets: list[str] | None = None,
+    ceiling_spec: dict[str, Any] | None = None,
+    safety_spec: dict[str, Any] | None = None,
     paper_size: str = "A3",
     preferred_scale: int = 50,
     layout_name: str = "A-01_LAMINA",
@@ -861,19 +899,14 @@ def acad_build_master_project_dwg(
     open_in_autocad: bool = True,
     export_pdf: bool = True,
 ) -> str:
-    """Build ONE studio-grade architectural .dwg containing BOTH Model Space and Paper Space Layout (v0.6.0).
+    """Build ONE studio-grade architectural .dwg containing Model Space + 1 to 4 Paper Space Layout sheets (v0.7.0).
 
-    Graphic standard:
-    - SOLID BLACK poché on cut walls & slabs (`A-MUROS-POCHE`)
-    - 3-tone hierarchy: Heavy Black structure -> Medium Dark carpentry -> Soft Light Gray loose furniture
-    - Clean 2D architectural CAD blocks (`BLK_SOFA`, `BLK_CAMA`, `BLK_ESCRITORIO`, `BLK_NORTE`, etc.) for
-      loose furniture while keeping exact 3D-projected edges for custom built-in carpentry (`use_clean_2d_blocks=True`)
-    - Optional external studio `.dxf` template (`template_dxf_path` or env `CAD_TEMPLATE_PATH`)
-    - 45-degree architectural oblique tick dimensions (`ARCH_METROS`, `_ARCHTICK`), 2-tier chains (partial + total)
-    - Minimalist open-triangle section cut markers (`A/A'`, `B/B'`) + right-aligned underlined titles (`ESC 1/50`)
-    - Paper Space Layout (ISO A3/A2/A1): Top wide Planta + Bottom side-by-side Cortes/Elevación + optional
-      Peruvian architectural horizontal Membrete (`include_title_block=True/False`)
-    - Automated Visual QA (`run_visual_qa=True`): renders a high-res PNG preview and audits overlaps/viewports.
+    Primary Layout (`A-01_LAMINA`): Planta Amoblada + Cortes A-A'/B-B' (+ optional Elevaciones).
+    Optional `extra_sheets` (all added as Layout tabs inside the SAME single `.dwg`!):
+      - `"ceiling"` / `"A-02"`: `A-02_CIELO_RASO` — Reflected Ceiling Plan (drywall drop, LED cove, spots, N.F.C.R.) + Detail Sections C-C' / D-D'.
+      - `"carpentry"` / `"A-03"`: `A-03_CARPINTERIA` — Interior cabinetry elevations with `ARCH_DETALLE` dims + Paper Space `CUADRO DE VANOS`.
+      - `"safety"` / `"S-01"`: `S-01_SEGURIDAD` — INDECI Peru Safety & Evacuation plan (extinguisher, emergency light, exit, route, safe zone) + Legend.
+    Also runs automated Visual QA (`run_visual_qa=True`) across EVERY generated Layout tab!
     """
     plan_data = su.call("extract_2d_plan", {})
 
@@ -914,7 +947,8 @@ def acad_build_master_project_dwg(
     dxf_path = settings.output_dir / "dxf" / f"{base_slug}_master_{stamp}.dxf"
     dwg_path = settings.output_dir / "dwg" / f"{base_slug}.dwg"
     pdf_path = (settings.output_dir / "pdf" / f"{base_slug}_{_slug(sheet_code)}.pdf") if export_pdf else None
-    qa_png_path = (settings.output_dir / "qa" / f"{base_slug}_{_slug(sheet_code)}_qa_{stamp}.png") if run_visual_qa else None
+    qa_dir = settings.output_dir / "qa"
+    qa_png_path = (qa_dir / f"{base_slug}_{_slug(sheet_code)}_qa_{stamp}.png") if run_visual_qa else None
 
     eff_template = (
         Path(template_dxf_path).expanduser().resolve()
@@ -942,20 +976,38 @@ def acad_build_master_project_dwg(
         include_furniture_labels=include_furniture_labels,
         use_clean_2d_blocks=use_clean_2d_blocks,
         template_dxf_path=eff_template,
+        extra_sheets=extra_sheets,
+        ceiling_spec=ceiling_spec,
+        safety_spec=safety_spec,
     )
 
     out: dict[str, Any] = {"master_sheet": build_res}
-    if run_visual_qa and qa_png_path is not None:
+    if run_visual_qa:
         try:
-            out["visual_qa"] = audit_dxf_quality(
-                dxf_path=dxf_path,
-                layout_name=layout_name,
-                preview_png_path=qa_png_path,
-            )
+            if build_res.get("extra_sheets"):
+                out["visual_qa"] = audit_all_layouts(
+                    dxf_path=dxf_path,
+                    output_dir=qa_dir,
+                    base_slug=f"{base_slug}_{stamp}",
+                )
+            elif qa_png_path is not None:
+                out["visual_qa"] = audit_dxf_quality(
+                    dxf_path=dxf_path,
+                    layout_name=layout_name,
+                    preview_png_path=qa_png_path,
+                )
         except Exception as exc:
             out["visual_qa_note"] = str(exc)
 
     if open_in_autocad:
+        extra_pdf_layouts: list[tuple[str, Path]] = []
+        if export_pdf:
+            for ex in build_res.get("extra_sheets") or []:
+                ex_lname = ex["layout_name"]
+                ex_code = _slug(ex.get("sheet_code", ex_lname))
+                extra_pdf_layouts.append(
+                    (ex_lname, settings.output_dir / "pdf" / f"{base_slug}_{ex_code}.pdf")
+                )
         try:
             out["autocad_live"] = acad.open_master_into_autocad_dwg(
                 dxf_path=dxf_path,
@@ -963,6 +1015,7 @@ def acad_build_master_project_dwg(
                 layout_name=layout_name,
                 export_pdf_path=pdf_path,
                 paper_size=paper_size,
+                extra_pdf_layouts=extra_pdf_layouts or None,
             )
         except Exception as exc:
             out["autocad_live_note"] = str(exc)

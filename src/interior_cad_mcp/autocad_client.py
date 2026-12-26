@@ -30,6 +30,10 @@ INTERIOR_LAYERS: dict[str, dict[str, Any]] = {
     "A-HATCH": {"color": 253, "rgb": (190, 190, 190), "lineweight": 9, "description": "Sombreados suaves de piso o detalle"},
     "A-DETALLES": {"color": 7, "lineweight": 20, "description": "Marcos de lamina, subrayados y grilla de cajetin"},
     "A-MEMBRETE-MARCO": {"color": 40, "rgb": (214, 150, 48), "lineweight": 30, "description": "Marco exterior ocre/ambar del membrete"},
+    "A-CIELO-RASO": {"color": 8, "rgb": (95, 95, 95), "lineweight": 18, "description": "Contornos de falso cielo raso, foseados y niveles N.F.C.R."},
+    "A-LED-PERFIL": {"color": 30, "rgb": (220, 140, 40), "lineweight": 15, "description": "Tiras LED indirectas y luminarias lineales en cielo raso"},
+    "A-SEGURIDAD": {"color": 1, "rgb": (200, 38, 38), "lineweight": 20, "description": "Simbologia INDECI de seguridad (extintor, luces emergencia, botiquin)"},
+    "A-SEGURIDAD-RUTA": {"color": 3, "rgb": (24, 148, 66), "lineweight": 25, "description": "Rutas de evacuacion, flechas de salida y zona segura"},
 }
 
 ARCH_DIMSTYLE_NAME = "ARCH_METROS"
@@ -841,6 +845,7 @@ class AutoCADClient:
         layout_name: str = "A-01_LAMINA",
         export_pdf_path: Path | None = None,
         paper_size: str = "A3",
+        extra_pdf_layouts: list[tuple[str, Path]] | None = None,
     ) -> dict[str, Any]:
         """Open the unified Model+Layout DXF in AutoCAD 2024, save natively as ONE .dwg, activate the Layout, and optionally export PDF."""
         if not dxf_path.exists():
@@ -912,6 +917,21 @@ class AutoCADClient:
             res["pdf"] = self.export_active_to_pdf(
                 export_pdf_path, paper_size=paper_size, layout_name=layout_name
             )
+            if extra_pdf_layouts:
+                extra_pdfs = []
+                for ex_layout, ex_pdf in extra_pdf_layouts:
+                    try:
+                        extra_pdfs.append(
+                            self.export_active_to_pdf(ex_pdf, paper_size=paper_size, layout_name=ex_layout)
+                        )
+                    except Exception as exc:
+                        extra_pdfs.append({"layout_name": ex_layout, "exported_pdf": False, "error": str(exc)})
+                res["extra_pdfs"] = extra_pdfs
+                # Restore primary layout active
+                try:
+                    doc.ActiveLayout = doc.Layouts.Item(layout_name)
+                except Exception:
+                    pass
 
         return res
 

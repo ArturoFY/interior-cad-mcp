@@ -40,6 +40,12 @@ LAYER_STYLE: dict[str, tuple[tuple[int, int, int], int]] = {
     "A-DETALLES": ((40, 40, 40), 1),
     "A-MEMBRETE-MARCO": ((198, 139, 44), 3),
     "A-VIEWPORTS": ((210, 210, 210), 1),
+    "A-COTAS-DET": ((30, 30, 30), 1),
+    "A-EJES": ((145, 145, 145), 1),
+    "A-CIELO-RASO": ((85, 85, 85), 2),
+    "A-LED-PERFIL": ((220, 140, 40), 2),
+    "A-SEGURIDAD": ((200, 38, 38), 2),
+    "A-SEGURIDAD-RUTA": ((24, 148, 66), 3),
 }
 
 
@@ -591,4 +597,43 @@ def audit_dxf_quality(
         },
         "issues": issues,
         "preview_png": render_info,
+    }
+
+
+def audit_all_layouts(
+    dxf_path: Path,
+    output_dir: Path,
+    base_slug: str,
+    width_px: int = 1800,
+) -> dict[str, Any]:
+    """Audit and render PNG previews for EVERY Paper Space Layout tab inside a multi-sheet DXF."""
+    src = Path(dxf_path).expanduser().resolve()
+    doc = ezdxf.readfile(str(src))
+    paper_names = [n for n in doc.layouts.names() if n.lower() != "model"]
+    if not paper_names:
+        paper_names = ["Model"]
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    results: list[dict[str, Any]] = []
+    for lname in paper_names:
+        safe_l = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in lname)
+        png_p = output_dir / f"{base_slug}_{safe_l}_qa.png"
+        results.append(
+            audit_dxf_quality(
+                dxf_path=src,
+                layout_name=lname,
+                preview_png_path=png_p,
+                width_px=width_px,
+            )
+        )
+
+    statuses = {r["status"] for r in results}
+    overall = "FAIL" if "FAIL" in statuses else ("WARN" if "WARN" in statuses else "PASS")
+    avg_score = round(sum(r["qa_score"] for r in results) / len(results), 1)
+    return {
+        "dxf_path": str(src),
+        "overall_status": overall,
+        "average_qa_score": avg_score,
+        "layouts_count": len(results),
+        "layouts": results,
     }

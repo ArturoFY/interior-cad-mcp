@@ -706,8 +706,11 @@ def build_master_project_dxf(
     include_furniture_labels: bool = False,
     use_clean_2d_blocks: bool = True,
     template_dxf_path: Path | None = None,
+    extra_sheets: list[str] | None = None,
+    ceiling_spec: dict[str, Any] | None = None,
+    safety_spec: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build ONE unified Studio-Grade CAD document (Model Space + Paper Space Layout A3/A2/A1)."""
+    """Build ONE unified Studio-Grade CAD document (Model Space + 1 or more Paper Space Layout tabs A3/A2/A1)."""
     dxf_path.parent.mkdir(parents=True, exist_ok=True)
     doc, used_template = load_or_create_dxf_document(template_dxf_path)
     _ensure_arch_standards(doc)
@@ -720,7 +723,7 @@ def build_master_project_dxf(
 
     msp = doc.modelspace()
 
-    # 1. Populate Model Space (1:1 meters, Z=0) with generous 6.0 m spacing between views
+    # 1. Populate Model Space (1:1 meters, Z=0) with generous 45 m spacing between views
     plan_box = _draw_plan_in_modelspace(
         msp=msp,
         plan_data=plan_data,
@@ -764,7 +767,7 @@ def build_master_project_dxf(
         secondary_boxes.append(box)
         cursor_x = box["max_x"] + view_gap_m
 
-    # 2. Configure Paper Space Layout (ISO A3 / A2 / A1 in mm)
+    # 2. Configure Primary Paper Space Layout (ISO A3 / A2 / A1 in mm)
     pw, ph = PAPER_SIZES_MM.get(paper_size.upper(), PAPER_SIZES_MM["A3"])
     clean_layout = layout_name.strip() or "A-01_LAMINA"
     if clean_layout in doc.layouts.names():
@@ -789,9 +792,6 @@ def build_master_project_dxf(
     viewports_summary: list[dict[str, Any]] = []
     vp_status_id = 2
 
-    # Signature Studio Grid (matches Plantas_y_Corte_-_Local_hyo.pdf):
-    #   - Top full-width framed cell: PLANTA
-    #   - Bottom row split evenly into columns: CORTE A-A' | CORTE B-B' (+ optional Elevacion)
     if secondary_boxes:
         top_h = round(draw_h * 0.56, 2)
         bot_h = round(draw_h - top_h, 2)
@@ -919,10 +919,75 @@ def build_master_project_dxf(
             sheet_code=sheet_code,
         )
 
+    # 3. Optional Extra Discipline Sheets inside the SAME `.dwg` (v0.7.0)
+    extra_sheets_built: list[dict[str, Any]] = []
+    if extra_sheets:
+        from .multi_sheet import (
+            add_carpentry_sheet,
+            add_ceiling_rcp_sheet,
+            add_safety_evacuation_sheet,
+            normalize_extra_sheets,
+        )
+
+        codes = normalize_extra_sheets(extra_sheets)
+        if "A-02" in codes:
+            extra_sheets_built.append(
+                add_ceiling_rcp_sheet(
+                    doc=doc,
+                    plan_data=plan_data,
+                    project_name=project_name,
+                    paper_size=paper_size,
+                    preferred_scale=preferred_scale or 50,
+                    include_title_block=include_title_block,
+                    owner=owner,
+                    address=address,
+                    designer=designer,
+                    drafter=drafter,
+                    ceiling_spec=ceiling_spec,
+                    row_y=-40.0,
+                )
+            )
+        if "A-03" in codes:
+            extra_sheets_built.append(
+                add_carpentry_sheet(
+                    doc=doc,
+                    plan_data=plan_data,
+                    elevations=elevations,
+                    project_name=project_name,
+                    paper_size=paper_size,
+                    preferred_scale=25,
+                    include_title_block=include_title_block,
+                    owner=owner,
+                    address=address,
+                    designer=designer,
+                    drafter=drafter,
+                    row_y=-80.0,
+                )
+            )
+        if "S-01" in codes:
+            extra_sheets_built.append(
+                add_safety_evacuation_sheet(
+                    doc=doc,
+                    plan_data=plan_data,
+                    project_name=project_name,
+                    paper_size=paper_size,
+                    preferred_scale=preferred_scale or 50,
+                    include_title_block=include_title_block,
+                    owner=owner,
+                    address=address,
+                    designer=designer,
+                    drafter=drafter,
+                    safety_spec=safety_spec,
+                    row_y=-120.0,
+                )
+            )
+
+    all_layouts = [clean_layout] + [s["layout_name"] for s in extra_sheets_built]
     doc.saveas(str(dxf_path))
     return {
         "dxf_path": str(dxf_path),
         "layout_name": clean_layout,
+        "all_layouts": all_layouts,
         "paper_size": paper_size.upper(),
         "sheet_code": sheet_code.upper(),
         "include_title_block": include_title_block,
@@ -932,4 +997,5 @@ def build_master_project_dxf(
         "template_dxf_path": str(template_dxf_path) if used_template and template_dxf_path else None,
         "model_views": [plan_box] + secondary_boxes,
         "paper_viewports": viewports_summary,
+        "extra_sheets": extra_sheets_built,
     }

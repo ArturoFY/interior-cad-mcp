@@ -21,6 +21,7 @@ module InteriorCadMcp
       capture_viewport
       export_2d_dxf
       export_dwg
+      export_layout_vector
       save_model
     ].freeze
 
@@ -1277,6 +1278,112 @@ module InteriorCadMcp
         raise "SketchUp failed to export #{ext.upcase} to #{out_path}" unless ok
 
         { output_path: out_path, format: ext.delete_prefix('.'), scene: scene_name }
+      end
+
+      def cmd_export_layout_vector(params)
+        unless defined?(Layout::Document)
+          raise 'SketchUp LayOut Ruby API (Layout::Document) is not available in this SketchUp edition.'
+        end
+
+        out_dir = params['output_dir'].to_s
+        base_name = (params['base_name'] || 'proyecto_hlr').to_s
+        paper_size = (params['paper_size'] || 'A3').to_s.upcase
+        scale_den = (params['scale'] || 50).to_f
+        scale_den = 50.0 if scale_den <= 0
+        render_mode_str = (params['render_mode'] || 'vector').to_s.downcase
+        scenes_req = params['scenes'].is_a?(Array) ? params['scenes'].map(&:to_s) : []
+        export_pdf = params.key?('export_pdf') ? !!params['export_pdf'] : true
+        export_dwg = params.key?('export_dwg') ? !!params['export_dwg'] : false
+
+        FileUtils.mkdir_p(out_dir)
+        # Ensure we have a fresh .skp snapshot on disk for Layout::SketchUpModel
+        skp_path = model.path.to_s
+        if skp_path.empty? || !File.exist?(skp_path) || model.modified?
+          skp_path = File.join(out_dir, "#{base_name}_snapshot.skp")
+          model.save_copy(skp_path)
+        end
+
+        # ISO landscape page sizes in inches (LayOut Ruby API uses inches)
+        paper_in = case paper_size
+                   when 'A2' then [23.3858, 16.5354]
+                   when 'A1' then [33.1102, 23.3858]
+                   else [16.5354, 11.6929] # A3 default
+                   end
+
+        lo_doc = Layout::Document.new
+        lo_doc.page_info.width = paper_in[0]
+        lo_doc.page_info.height = paper_in[1]
+        lo_doc.page_info.left_margin = 0.3937
+        lo_doc.page_info.right_margin = 0.3937
+        lo_doc.page_info.top_margin = 0.3937
+        lo_doc.page_info.bottom_margin = 0.3937
+
+        target_scenes = scenes_req.empty? ? model.pages.map(&:name) : scenes_req
+        target_scenes = [''] if target_scenes.empty?
+
+        pages_created = []
+        target_scenes.each_with_index do |sc_name, idx|
+          page = idx.zero? ? lo_doc.pages.first : lo_doc.pages.add(sc_name.empty? ? "Page #{idx + 1}" : sc_name)
+          page.name = sc_name unless sc_name.empty?
+
+          margin = 0.5
+          bounds = Geom::Bounds2d.new(margin, margin, paper_in[0] - 2 * margin, paper_in[1] - 2 * margin)
+          su_vp = Layout::SketchUpModel.new(skp_path, bounds)
+
+          if !sc_name.empty? && su_vp.respond_to?(:scenes)
+            sc_idx = su_vp.scenes.index(sc_name)
+            su_vp.current_scene = sc_idx if sc_idx
+          end
+
+          su_vp.perspective = false if su_vp.respond_to?(:perspective=)
+          su_vp.scale = 1.0 / scale_den if su_vp.respond_to?(:scale=)
+          if render_mode_str == 'hybrid'
+            su_vp.render_mode = Layout::SketchUpModel::HYBRID_RENDER
+          else
+            su_vp.render_mode = Layout::SketchUpModel::VECTOR_RENDER
+          end
+          su_vp.line_weight = 0.35 if su_vp.respond_to?(:line_weight=)
+          su_vp.render if su_vp.respond_to?(:render)
+
+          lo_doc.add_entity(su_vp, lo_doc.layers.first, page)
+          pages_created << { page: page.name, scene: sc_name, render_mode: render_mode_str, scale: "1:#{scale_den.to_i}" }
+        end
+
+        layout_path = File.join(out_dir, "#{base_name}.layout")
+        lo_doc.save(layout_path)
+
+        result = {
+          layout_path: layout_path,
+          skp_source: skp_path,
+          paper_size: paper_size,
+          render_mode: render_mode_str,
+          scale: "1:#{scale_den.to_i}",
+          pages: pages_created
+        }
+
+        if export_pdf
+          pdf_path = File.join(out_dir, "#{base_name}.pdf")
+          begin
+            lo_doc.export(pdf_path)
+            result[:pdf_path] = pdf_path
+            result[:exported_pdf] = File.exist?(pdf_path)
+          rescue StandardError => e
+            result[:pdf_error] = e.message
+          end
+        end
+
+        if export_dwg
+          dwg_path = File.join(out_dir, "#{base_name}.dwg")
+          begin
+            lo_doc.export(dwg_path)
+            result[:dwg_path] = dwg_path
+            result[:exported_dwg] = File.exist?(dwg_path)
+          rescue StandardError => e
+            result[:dwg_error] = e.message
+          end
+        end
+
+        result
       end
 
       def cmd_delete_entity(params)

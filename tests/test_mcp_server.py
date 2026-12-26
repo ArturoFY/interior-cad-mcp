@@ -1,4 +1,4 @@
-"""Smoke test verifying MCP server v0.6.0 loads cleanly and exposes all 49 expected tools."""
+"""Smoke test verifying MCP server v0.7.0 loads cleanly and exposes all 50 expected tools."""
 
 from __future__ import annotations
 
@@ -7,12 +7,12 @@ import asyncio
 from interior_cad_mcp.server import mcp
 
 
-def test_mcp_server_registers_all_v06_tools():
+def test_mcp_server_registers_all_v07_tools():
     tools = asyncio.run(mcp.list_tools())
     names = {t.name for t in tools}
 
     expected = {
-        # SketchUp 2025 (32 tools)
+        # SketchUp 2025 (33 tools)
         "su_ping",
         "su_get_model_info",
         "su_list_entities",
@@ -41,6 +41,7 @@ def test_mcp_server_registers_all_v06_tools():
         "su_toggle_dimensions",
         "su_export_2d_dxf",
         "su_export_dwg",
+        "su_export_layout_vector",
         "su_delete_entity",
         "su_undo",
         "su_run_ruby",
@@ -69,4 +70,4 @@ def test_mcp_server_registers_all_v06_tools():
     extra = names - expected
     assert not missing, f"Missing MCP tools: {missing}"
     assert not extra, f"Unexpected MCP tools: {extra}"
-    assert len(names) == 49
+    assert len(names) == 50

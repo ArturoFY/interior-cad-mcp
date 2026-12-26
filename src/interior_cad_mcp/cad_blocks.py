@@ -248,6 +248,77 @@ def ensure_arch_2d_blocks(doc: Any) -> list[str]:
         t.set_placement((0.0, 0.68), align=TextEntityAlignment.BOTTOM_CENTER)
         created.append("BLK_NORTE")
 
+    # --- Ceiling / Lighting (RCP A-02) Blocks ---
+    # 14. BLK_SPOT_LED (recessed circular downlight, 1.0 unit diameter)
+    if "BLK_SPOT_LED" not in doc.blocks:
+        b = doc.blocks.new("BLK_SPOT_LED")
+        b.add_circle((0.0, 0.0), radius=0.45, dxfattribs=attr)
+        b.add_circle((0.0, 0.0), radius=0.24, dxfattribs=attr)
+        b.add_line((-0.55, 0.0), (0.55, 0.0), dxfattribs=attr)
+        b.add_line((0.0, -0.55), (0.0, 0.55), dxfattribs=attr)
+        created.append("BLK_SPOT_LED")
+
+    # 15. BLK_PANEL_LED (recessed rectangular/square LED panel)
+    if "BLK_PANEL_LED" not in doc.blocks:
+        b = doc.blocks.new("BLK_PANEL_LED")
+        b.add_lwpolyline(_rect(-0.5, -0.5, 0.5, 0.5), dxfattribs=attr)
+        b.add_lwpolyline(_rect(-0.42, -0.42, 0.42, 0.42), dxfattribs=attr)
+        b.add_line((-0.42, -0.42), (0.42, 0.42), dxfattribs=attr)
+        b.add_line((-0.42, 0.42), (0.42, -0.42), dxfattribs=attr)
+        created.append("BLK_PANEL_LED")
+
+    # 16. BLK_INTERRUPTOR (wall switch symbol 'S')
+    if "BLK_INTERRUPTOR" not in doc.blocks:
+        b = doc.blocks.new("BLK_INTERRUPTOR")
+        b.add_circle((0.0, 0.0), radius=0.35, dxfattribs=attr)
+        t = b.add_text("S", height=0.42, dxfattribs=attr)
+        t.set_placement((0.0, 0.0), align=TextEntityAlignment.MIDDLE_CENTER)
+        created.append("BLK_INTERRUPTOR")
+
+    # --- INDECI Safety / Evacuation (S-01) Blocks ---
+    # 17. BLK_EXTINTOR (fire extinguisher symbol)
+    if "BLK_EXTINTOR" not in doc.blocks:
+        b = doc.blocks.new("BLK_EXTINTOR")
+        b.add_lwpolyline(_rect(-0.48, -0.48, 0.48, 0.48), dxfattribs=attr)
+        b.add_circle((0.0, -0.06), radius=0.24, dxfattribs=attr)
+        t = b.add_text("EXT", height=0.22, dxfattribs=attr)
+        t.set_placement((0.0, 0.28), align=TextEntityAlignment.MIDDLE_CENTER)
+        created.append("BLK_EXTINTOR")
+
+    # 18. BLK_LUZ_EMERG (emergency twin-head luminaire)
+    if "BLK_LUZ_EMERG" not in doc.blocks:
+        b = doc.blocks.new("BLK_LUZ_EMERG")
+        b.add_lwpolyline(_rect(-0.50, -0.26, 0.50, 0.26), dxfattribs=attr)
+        b.add_circle((-0.26, 0.0), radius=0.14, dxfattribs=attr)
+        b.add_circle((0.26, 0.0), radius=0.14, dxfattribs=attr)
+        t = b.add_text("LE", height=0.18, dxfattribs=attr)
+        t.set_placement((0.0, -0.42), align=TextEntityAlignment.MIDDLE_CENTER)
+        created.append("BLK_LUZ_EMERG")
+
+    # 19. BLK_SALIDA (exit sign box)
+    if "BLK_SALIDA" not in doc.blocks:
+        b = doc.blocks.new("BLK_SALIDA")
+        b.add_lwpolyline(_rect(-0.55, -0.26, 0.55, 0.26), dxfattribs=attr)
+        t = b.add_text("SALIDA", height=0.22, dxfattribs=attr)
+        t.set_placement((0.0, 0.0), align=TextEntityAlignment.MIDDLE_CENTER)
+        created.append("BLK_SALIDA")
+
+    # 20. BLK_BOTIQUIN (first aid cross box)
+    if "BLK_BOTIQUIN" not in doc.blocks:
+        b = doc.blocks.new("BLK_BOTIQUIN")
+        b.add_lwpolyline(_rect(-0.45, -0.45, 0.45, 0.45), dxfattribs=attr)
+        b.add_line((-0.26, 0.0), (0.26, 0.0), dxfattribs=attr)
+        b.add_line((0.0, -0.26), (0.0, 0.26), dxfattribs=attr)
+        created.append("BLK_BOTIQUIN")
+
+    # 21. BLK_ZONA_SEGURA (INDECI 'S' safe zone symbol)
+    if "BLK_ZONA_SEGURA" not in doc.blocks:
+        b = doc.blocks.new("BLK_ZONA_SEGURA")
+        b.add_lwpolyline(_rect(-0.48, -0.48, 0.48, 0.48), dxfattribs=attr)
+        t = b.add_text("S", height=0.52, dxfattribs=attr)
+        t.set_placement((0.0, 0.0), align=TextEntityAlignment.MIDDLE_CENTER)
+        created.append("BLK_ZONA_SEGURA")
+
     return created
 
 
