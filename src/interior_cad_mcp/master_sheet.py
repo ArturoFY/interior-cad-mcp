@@ -546,7 +546,10 @@ def _draw_section_or_elevation_in_modelspace(
     is_section: bool = True,
     npt_level: str = "+0.00",
 ) -> dict[str, Any]:
-    """Draw a SENCICO studio-grade section/elevation with SOLID BLACK cut slabs/walls, true SectionPlane cut segments, N.P.T./N.T.T. markers, and 2-tier height dims."""
+    """Draw a SENCICO studio-grade section/elevation with HLR (Hidden Line Removal), SOLID BLACK cut slabs/walls, N.P.T./N.T.T. markers, and 2-tier height dims."""
+    from .hlr_engine import apply_hlr_to_view_data
+
+    view_data = apply_hlr_to_view_data(view_data)
     items = view_data.get("items") or []
     cut_segs_direct = view_data.get("cut_segments_2d") or []
     bg_segs_direct = view_data.get("background_segments_2d") or []

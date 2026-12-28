@@ -2,6 +2,7 @@
 
 require 'fileutils'
 require_relative 'modeling_pro'
+require_relative 'furniture_studio'
 
 module InteriorCadMcp
   # Implements SketchUp 2025 modeling, inspection, library saving, 2D plan
@@ -9,6 +10,7 @@ module InteriorCadMcp
   # All coordinates and dimensions in params/results use METERS.
   module Commands
     extend ModelingPro
+    extend FurnitureStudio
 
     ATTR_DICT = 'interior_cad_mcp'
     READ_ONLY_METHODS = %w[
@@ -780,7 +782,25 @@ module InteriorCadMcp
         }
       end
 
-      def collect_projected_segments_elev(container, parent_tr, axis, seen, out, max_segs = 450)
+      def project_pt_uvd(pt_world, axis)
+        x = to_m(pt_world.x)
+        y = to_m(pt_world.y)
+        z = to_m(pt_world.z)
+        case axis
+        when 'north'
+          [x.round(3), z.round(3), y.round(3)]
+        when 'south'
+          [(-x).round(3), z.round(3), (-y).round(3)]
+        when 'east'
+          [(-y).round(3), z.round(3), x.round(3)]
+        when 'west'
+          [y.round(3), z.round(3), (-x).round(3)]
+        else
+          [x.round(3), z.round(3), y.round(3)]
+        end
+      end
+
+      def collect_projected_segments_elev(container, parent_tr, axis, seen, out, max_segs = 450, out_3d = nil, occluders = nil, parent_mat = nil, max_occ = 6000)
         return if out.length >= max_segs
 
         container.entities.each do |sub|
@@ -791,43 +811,48 @@ module InteriorCadMcp
 
             p1 = sub.start.position.transform(parent_tr)
             p2 = sub.end.position.transform(parent_tr)
-            case axis
-            when 'north'
-              u1 = to_m(p1.x).round(3)
-              u2 = to_m(p2.x).round(3)
-            when 'south'
-              u1 = (-to_m(p1.x)).round(3)
-              u2 = (-to_m(p2.x)).round(3)
-            when 'east'
-              u1 = (-to_m(p1.y)).round(3)
-              u2 = (-to_m(p2.y)).round(3)
-            when 'west'
-              u1 = to_m(p1.y).round(3)
-              u2 = to_m(p2.y).round(3)
-            else
-              u1 = to_m(p1.x).round(3)
-              u2 = to_m(p2.x).round(3)
-            end
-            v1 = to_m(p1.z).round(3)
-            v2 = to_m(p2.z).round(3)
+            u1, v1, d1 = project_pt_uvd(p1, axis)
+            u2, v2, d2 = project_pt_uvd(p2, axis)
 
             next if ((u2 - u1)**2 + (v2 - v1)**2) < 0.000025
 
             a = [u1, v1]
             b = [u2, v2]
-            key = (a <=> b) <= 0 ? [a, b] : [b, a]
+            key = (a <=> b) <= 0 ? [a, b, d1, d2] : [b, a, d2, d1]
             next if seen[key]
 
             seen[key] = true
             out << [u1, v1, u2, v2]
+            out_3d << [u1, v1, d1, u2, v2, d2] if out_3d
+          elsif sub.is_a?(Sketchup::Face) && occluders && occluders.length < max_occ
+            next if sub.hidden?
+
+            fmat = sub.material || sub.back_material || parent_mat
+            f_alpha = (fmat && fmat.respond_to?(:alpha)) ? fmat.alpha.to_f : 1.0
+            next if f_alpha < 0.85
+
+            pm = sub.mesh(0)
+            pts_uvd = pm.points.map { |pt| project_pt_uvd(pt.transform(parent_tr), axis) }
+            pm.polygons.each do |poly|
+              break if occluders.length >= max_occ
+              next unless poly.length >= 3
+
+              p0 = pts_uvd[poly[0].abs - 1]
+              p1 = pts_uvd[poly[1].abs - 1]
+              p2 = pts_uvd[poly[2].abs - 1]
+              area2 = ((p1[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (p1[1] - p0[1])).abs
+              next if area2 < 1e-4
+
+              occluders << [p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], p2[0], p2[1], p2[2]]
+            end
           elsif sub.is_a?(Sketchup::Group)
             next unless sub.visible?
 
-            collect_projected_segments_elev(sub, parent_tr * sub.transformation, axis, seen, out, max_segs)
+            collect_projected_segments_elev(sub, parent_tr * sub.transformation, axis, seen, out, max_segs, out_3d, occluders, sub.material || parent_mat, max_occ)
           elsif sub.is_a?(Sketchup::ComponentInstance)
             next unless sub.visible?
 
-            collect_projected_segments_elev(sub.definition, parent_tr * sub.transformation, axis, seen, out, max_segs)
+            collect_projected_segments_elev(sub.definition, parent_tr * sub.transformation, axis, seen, out, max_segs, out_3d, occluders, sub.material || parent_mat, max_occ)
           end
         end
       end
@@ -840,6 +865,7 @@ module InteriorCadMcp
         exclude_tags = Array(params['exclude_tags'] || %w[05_ARQ_COTAS]).map(&:to_s)
         mb = model.bounds
         items = []
+        occluders = []
         min_u = Float::INFINITY
         min_v = Float::INFINITY
         max_u = -Float::INFINITY
@@ -868,13 +894,15 @@ module InteriorCadMcp
           end
 
           segs = []
+          segs_3d = []
           seen = {}
           src = ent.is_a?(Sketchup::ComponentInstance) ? ent.definition : ent
-          collect_projected_segments_elev(src, ent.transformation, direction, seen, segs, 450)
+          collect_projected_segments_elev(src, ent.transformation, direction, seen, segs, 450, segs_3d, occluders, ent.material)
           next if segs.empty?
 
           us = segs.flat_map { |s| [s[0], s[2]] }
           vs = segs.flat_map { |s| [s[1], s[3]] }
+          ds = segs_3d.flat_map { |s| [s[2], s[5]] }
           u0, u1 = us.min, us.max
           v0, v1 = vs.min, vs.max
           min_u = [min_u, u0].min
@@ -885,7 +913,9 @@ module InteriorCadMcp
           items << {
             name: ent.name.empty? ? ent.definition.name : ent.name,
             tag: ent.layer.name,
+            depth_min_m: ds.min.round(3),
             segments_2d: segs,
+            segments_3d: segs_3d,
             bbox_2d: { min_u: u0, min_v: v0, max_u: u1, max_v: v1 },
             width_m: (u1 - u0).round(3),
             height_m: (v1 - v0).round(3)
@@ -899,8 +929,14 @@ module InteriorCadMcp
             it[:segments_2d] = it[:segments_2d].map do |s|
               [(s[0] + shift_u).round(3), s[1], (s[2] + shift_u).round(3), s[3]]
             end
+            it[:segments_3d] = it[:segments_3d].map do |s|
+              [(s[0] + shift_u).round(3), s[1], s[2], (s[3] + shift_u).round(3), s[4], s[5]]
+            end
             it[:bbox_2d][:min_u] = (it[:bbox_2d][:min_u] + shift_u).round(3)
             it[:bbox_2d][:max_u] = (it[:bbox_2d][:max_u] + shift_u).round(3)
+          end
+          occluders.map! do |t|
+            [(t[0] + shift_u).round(3), t[1], t[2], (t[3] + shift_u).round(3), t[4], t[5], (t[6] + shift_u).round(3), t[7], t[8]]
           end
         end
 
@@ -920,6 +956,8 @@ module InteriorCadMcp
           depth_slice_m: depth_slice_m,
           overall_bounds_2d: overall,
           items_count: items.length,
+          occluders_count: occluders.length,
+          occluder_triangles: occluders,
           items: items
         }
       end
@@ -949,6 +987,7 @@ module InteriorCadMcp
 
         exclude_tags = Array(params['exclude_tags'] || %w[05_ARQ_COTAS]).map(&:to_s)
         items = []
+        occluders = []
         min_u = Float::INFINITY
         min_v = Float::INFINITY
         max_u = -Float::INFINITY
@@ -989,13 +1028,15 @@ module InteriorCadMcp
           end
 
           segs = []
+          segs_3d = []
           seen = {}
           src = ent.is_a?(Sketchup::ComponentInstance) ? ent.definition : ent
-          collect_projected_segments_elev(src, ent.transformation, look_dir, seen, segs, 450)
+          collect_projected_segments_elev(src, ent.transformation, look_dir, seen, segs, 450, segs_3d, occluders, ent.material)
           next if segs.empty?
 
           us = segs.flat_map { |s| [s[0], s[2]] }
           vs = segs.flat_map { |s| [s[1], s[3]] }
+          ds = segs_3d.flat_map { |s| [s[2], s[5]] }
           u0, u1 = us.min, us.max
           v0, v1 = vs.min, vs.max
           min_u = [min_u, u0].min
@@ -1013,7 +1054,9 @@ module InteriorCadMcp
             tag: ent.layer.name,
             is_cut: is_cut && is_structural,
             is_structural: is_structural,
+            depth_min_m: ds.min.round(3),
             segments_2d: segs,
+            segments_3d: segs_3d,
             bbox_2d: { min_u: u0, min_v: v0, max_u: u1, max_v: v1 },
             width_m: (u1 - u0).round(3),
             height_m: (v1 - v0).round(3)
@@ -1026,8 +1069,14 @@ module InteriorCadMcp
             it[:segments_2d] = it[:segments_2d].map do |s|
               [(s[0] + shift_u).round(3), s[1], (s[2] + shift_u).round(3), s[3]]
             end
+            it[:segments_3d] = it[:segments_3d].map do |s|
+              [(s[0] + shift_u).round(3), s[1], s[2], (s[3] + shift_u).round(3), s[4], s[5]]
+            end
             it[:bbox_2d][:min_u] = (it[:bbox_2d][:min_u] + shift_u).round(3)
             it[:bbox_2d][:max_u] = (it[:bbox_2d][:max_u] + shift_u).round(3)
+          end
+          occluders.map! do |t|
+            [(t[0] + shift_u).round(3), t[1], t[2], (t[3] + shift_u).round(3), t[4], t[5], (t[6] + shift_u).round(3), t[7], t[8]]
           end
         end
 
@@ -1049,6 +1098,8 @@ module InteriorCadMcp
           cut_coord_m: cut_coord,
           overall_bounds_2d: overall,
           items_count: items.length,
+          occluders_count: occluders.length,
+          occluder_triangles: occluders,
           items: items
         }
       end

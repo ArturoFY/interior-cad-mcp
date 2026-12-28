@@ -1,4 +1,4 @@
-"""Smoke test verifying MCP server v1.1.0 loads cleanly and exposes exact 43 lean consolidated tools."""
+"""Smoke test verifying MCP server v1.7.0 loads cleanly and exposes exact 44 lean consolidated tools."""
 
 from __future__ import annotations
 
@@ -7,12 +7,12 @@ import asyncio
 from interior_cad_mcp.server import mcp
 
 
-def test_mcp_server_registers_all_v110_tools():
+def test_mcp_server_registers_all_v170_tools():
     tools = asyncio.run(mcp.list_tools())
     names = {t.name for t in tools}
 
     expected = {
-        # SketchUp 2025 + Modeling Pro + LayOut HLR + Multi-Instance (32 tools)
+        # SketchUp 2025 + Modeling Pro + Detailed Furniture Studio + LayOut HLR + Multi-Instance (33 tools)
         "su_ping",
         "su_get_model_info",
         "su_list_entities",
@@ -24,6 +24,7 @@ def test_mcp_server_registers_all_v110_tools():
         "su_create_wall",
         "su_cut_opening",
         "su_create_box_furniture",
+        "su_create_detailed_furniture",
         "su_create_profile_extrusion",
         "su_solid_boolean_or_niche",
         "su_edit_group_interior",
@@ -64,4 +65,4 @@ def test_mcp_server_registers_all_v110_tools():
     extra = names - expected
     assert not missing, f"Missing MCP tools: {missing}"
     assert not extra, f"Unexpected MCP tools: {extra}"
-    assert len(names) == 43
+    assert len(names) == 44

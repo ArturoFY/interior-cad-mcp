@@ -474,6 +474,83 @@ module InteriorCadMcp
         end
       end
 
+      feng_shui_report = nil
+      if params.key?('audit_feng_shui') ? !!params['audit_feng_shui'] : true
+        fs_findings = []
+        fs_recs = []
+        walls = items.select { |it| it[:is_wall] }
+        doors = items.select { |it| it[:name].upcase.match?(/PUERTA|DOOR/) || it[:tag].upcase.include?('VANO') }
+        beds = items.select { |it| it[:name].upcase.match?(/CAMA|BED|LITERA|CAMAROTE/) }
+        desks = items.select { |it| it[:name].upcase.match?(/ESCRITORIO|DESK|GAMER|BATTLESTATION/) }
+        mirrors = items.select { |it| it[:name].upcase.match?(/ESPEJO|MIRROR/) }
+
+        # 1. Solid wall backing check for beds and desks (Posición de Mando)
+        (beds + desks).each do |anchor|
+          backed = walls.any? do |w|
+            near_x = (anchor[:min_x] - w[:max_x]).abs < 0.25 || (w[:min_x] - anchor[:max_x]).abs < 0.25
+            near_y = (anchor[:min_y] - w[:max_y]).abs < 0.25 || (w[:min_y] - anchor[:max_y]).abs < 0.25
+            ov_x = [anchor[:max_x], w[:max_x]].min - [anchor[:min_x], w[:min_x]].max
+            ov_y = [anchor[:max_y], w[:max_y]].min - [anchor[:min_y], w[:min_y]].max
+            (near_x && ov_y > 0.45) || (near_y && ov_x > 0.45)
+          end
+          unless backed
+            fs_findings << { rule: 'posicion_de_mando', entity: anchor[:name], severity: 'WARN', detail: 'Sin respaldo de muro solido cercano (<0.25 m).' }
+            fs_recs << "Apoya '#{anchor[:name]}' contra un muro solido con vision diagonal hacia la puerta de ingreso."
+          end
+        end
+
+        # 2. Direct door-to-bed alignment ("Posicion Ataud") & clear entry Chi flow
+        doors.each do |dr|
+          dr_cx = (dr[:min_x] + dr[:max_x]) / 2.0
+          dr_cy = (dr[:min_y] + dr[:max_y]) / 2.0
+          beds.each do |bd|
+            bd_cx = (bd[:min_x] + bd[:max_x]) / 2.0
+            bd_cy = (bd[:min_y] + bd[:max_y]) / 2.0
+            aligned_x = (dr_cx - bd_cx).abs < 0.45 && (dr_cy - bd_cy).abs > 0.8
+            aligned_y = (dr_cy - bd_cy).abs < 0.45 && (dr_cx - bd_cx).abs > 0.8
+            if aligned_x || aligned_y
+              fs_findings << { rule: 'alineacion_puerta_cama', entity: bd[:name], severity: 'WARN', detail: "Alineada directamente frente a '#{dr[:name]}'." }
+              fs_recs << "Desplaza '#{bd[:name]}' en diagonal respecto a '#{dr[:name]}' o interpone una banqueta/celosia."
+            end
+          end
+
+          # Entry obstacle < 0.75 m from door center
+          items.each do |obs|
+            next if obs[:is_wall] || obs.equal?(dr) || obs[:name].upcase.match?(/ALFOMBRA|RUG|PUERTA|DOOR|VENTANA/)
+
+            ocx = (obs[:min_x] + obs[:max_x]) / 2.0
+            ocy = (obs[:min_y] + obs[:max_y]) / 2.0
+            if Math.hypot(ocx - dr_cx, ocy - dr_cy) < 0.75
+              fs_findings << { rule: 'flujo_chi_ingreso', entity: obs[:name], severity: 'WARN', detail: "Obstaculo a menos de 0.75 m del ingreso '#{dr[:name]}'." }
+              fs_recs << "Despeja el acceso '#{dr[:name]}' moviendo '#{obs[:name]}' para permitir libre circulacion de Chi."
+            end
+          end
+        end
+
+        # 3. Mirror facing bed check
+        if !beds.empty? && !mirrors.empty?
+          beds.each do |bd|
+            mirrors.each do |mr|
+              ov_x = [bd[:max_x], mr[:max_x]].min - [bd[:min_x], mr[:min_x]].max
+              ov_y = [bd[:max_y], mr[:max_y]].min - [bd[:min_y], mr[:min_y]].max
+              if ov_x > 0.35 || ov_y > 0.35
+                fs_findings << { rule: 'espejo_frente_a_cama', entity: mr[:name], severity: 'WARN', detail: "Espejo '#{mr[:name]}' potencialmente reflejando '#{bd[:name]}'." }
+                fs_recs << "Reubica '#{mr[:name]}' lateralmente para que no refleje directamente la cama."
+              end
+            end
+          end
+        end
+
+        fs_score = [100 - fs_findings.length * 15, 25].max
+        feng_shui_report = {
+          status: fs_findings.empty? ? 'PASS' : 'WARN',
+          score: fs_score,
+          findings_count: fs_findings.length,
+          findings: fs_findings.first(15),
+          recommendations: fs_recs.uniq.first(10)
+        }
+      end
+
       status = if !collisions.empty?
                  'FAIL'
                elsif !tight_clearances.empty? || !floating_items.empty?
@@ -482,7 +559,7 @@ module InteriorCadMcp
                  'PASS'
                end
 
-      {
+      out_res = {
         status: status,
         entities_audited: items.length,
         min_walkway_m: min_walkway_m,
@@ -493,6 +570,8 @@ module InteriorCadMcp
         floating_items_count: floating_items.length,
         floating_items: floating_items.first(20)
       }
+      out_res[:feng_shui] = feng_shui_report if feng_shui_report
+      out_res
     end
 
     def cmd_extract_web_mesh(params)
@@ -746,8 +825,11 @@ module InteriorCadMcp
 
       cut_segments = []
       bg_segments = []
+      bg_segments_3d = []
+      occluder_triangles = []
       seen_cut = {}
       seen_bg = {}
+      max_occluders = (params['max_occluders'] || 8000).to_i
       min_u = Float::INFINITY
       max_u = -Float::INFINITY
       min_v = Float::INFINITY
@@ -779,7 +861,7 @@ module InteriorCadMcp
         end
       end
 
-      walk_geom = lambda do |ents, parent_tr, parent_tag, parent_name, depth|
+      walk_geom = lambda do |ents, parent_tr, parent_tag, parent_name, parent_mat, depth|
         return if depth > 6
 
         ents.each do |e|
@@ -792,10 +874,15 @@ module InteriorCadMcp
           if e.is_a?(Sketchup::Group) || e.is_a?(Sketchup::ComponentInstance)
             sub_tr = parent_tr * e.transformation
             sub_name = e.name.to_s.empty? ? parent_name : e.name.to_s
+            sub_mat = e.material || parent_mat
             sub_ents = e.respond_to?(:entities) ? e.entities : e.definition.entities
-            walk_geom.call(sub_ents, sub_tr, lyr, sub_name, depth + 1)
+            walk_geom.call(sub_ents, sub_tr, lyr, sub_name, sub_mat, depth + 1)
           elsif e.is_a?(Sketchup::Face)
-            # Intersect face triangles with the exact SectionPlane -> razor-sharp cut contours
+            fmat = e.material || e.back_material || parent_mat
+            f_alpha = (fmat && fmat.respond_to?(:alpha)) ? fmat.alpha.to_f : 1.0
+            is_opaque = f_alpha >= 0.85
+
+            # Intersect face triangles with exact SectionPlane AND record opaque HLR occluders
             pm = e.mesh(0)
             pts_m = pm.points.map do |pt|
               wp = pt.transform(parent_tr)
@@ -806,7 +893,24 @@ module InteriorCadMcp
 
               tri = [pts_m[poly[0].abs - 1], pts_m[poly[1].abs - 1], pts_m[poly[2].abs - 1]]
               dists = tri.map { |p| signed_d.call(p[0], p[1], p[2]) }
-              next if dists.all? { |d| d > 1e-4 } || dists.all? { |d| d < -1e-4 }
+              next if dists.all? { |d| d < -1e-4 }
+
+              # Record opaque triangle behind cut plane for analytical Hidden Line Removal (HLR)
+              if is_opaque && occluder_triangles.length < max_occluders && dists.all? { |d| d >= -0.02 } && dists.any? { |d| d <= depth_limit }
+                tu0, tv0 = proj_uv.call(tri[0][0], tri[0][1], tri[0][2])
+                tu1, tv1 = proj_uv.call(tri[1][0], tri[1][1], tri[1][2])
+                tu2, tv2 = proj_uv.call(tri[2][0], tri[2][1], tri[2][2])
+                area2 = ((tu1 - tu0) * (tv2 - tv0) - (tu2 - tu0) * (tv1 - tv0)).abs
+                if area2 > 1e-4
+                  occluder_triangles << [
+                    tu0.round(3), tv0.round(3), dists[0].round(3),
+                    tu1.round(3), tv1.round(3), dists[1].round(3),
+                    tu2.round(3), tv2.round(3), dists[2].round(3)
+                  ]
+                end
+              end
+
+              next if dists.all? { |d| d > 1e-4 }
 
               hits = []
               [[0, 1], [1, 2], [2, 0]].each do |i, j|
@@ -852,9 +956,11 @@ module InteriorCadMcp
             if da < 0.0 && db >= 0.0
               t = da / (da - db)
               a = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), a[2] + t * (b[2] - a[2])]
+              da = 0.0
             elsif db < 0.0 && da >= 0.0
               t = da / (da - db)
               b = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), a[2] + t * (b[2] - a[2])]
+              db = 0.0
             end
 
             u0, v0 = proj_uv.call(a[0], a[1], a[2])
@@ -867,13 +973,15 @@ module InteriorCadMcp
             next if seen_bg[key]
 
             seen_bg[key] = true
-            bg_segments << [r0[0], r0[1], r1[0], r1[1], cad_layer_for.call(lyr, parent_name)]
+            clyr = cad_layer_for.call(lyr, parent_name)
+            bg_segments << [r0[0], r0[1], r1[0], r1[1], clyr]
+            bg_segments_3d << [r0[0], r0[1], da.round(3), r1[0], r1[1], db.round(3), clyr]
             record_bounds.call(r0[0], r0[1], r1[0], r1[1])
           end
         end
       end
 
-      walk_geom.call(model.active_entities, Geom::Transformation.new, 'Untagged', 'Model', 0)
+      walk_geom.call(model.active_entities, Geom::Transformation.new, 'Untagged', 'Model', nil, 0)
 
       # Optional Native SketchUp Parallel-Projection 2D Graphic DWG/DXF export
       native_export = nil
@@ -921,8 +1029,11 @@ module InteriorCadMcp
         plane_normal: [nx.round(4), ny.round(4), nz.round(4)],
         cut_segments_count: cut_segments.length,
         background_segments_count: bg_segments.length,
+        occluders_count: occluder_triangles.length,
         cut_segments_2d: cut_segments,
         background_segments_2d: bg_segments,
+        background_segments_3d: bg_segments_3d,
+        occluder_triangles: occluder_triangles,
         overall_bounds_2d: {
           min_u: min_u.round(3),
           max_u: max_u.round(3),

@@ -275,8 +275,80 @@ def su_clear_non_structural(
 
 
 @mcp.tool()
-def su_list_skp_library(category: str | None = None) -> str:
-    """List available local .skp furniture/component files inside SKP_LIBRARY_DIR."""
+def su_create_detailed_furniture(
+    furniture_type: str,
+    name: str | None = None,
+    style: str = "japandi",
+    x: float = 0.0,
+    y: float = 0.0,
+    z: float = 0.0,
+    width_m: float | None = None,
+    depth_m: float | None = None,
+    height_m: float | None = None,
+    rotation_deg: float = 0.0,
+    primary_hex: str | None = None,
+    secondary_hex: str | None = None,
+    accent_hex: str | None = None,
+    metal_hex: str | None = None,
+    led_hex: str | None = None,
+    shelves: int | None = None,
+    dividers: int | None = None,
+    tag: str | None = None,
+    save_to_library: bool = False,
+    library_category: str | None = None,
+) -> str:
+    """Create detailed multi-part studio-grade 3D furniture & architectural accents in SketchUp 2025 (v1.6.0).
+
+    Prefer this tool over `su_create_box_furniture` whenever a real interior piece is modeled (after checking `su_list_skp_library`).
+    Supported `furniture_type` presets (14 families):
+      - Seating: `sofa`, `armchair`/`poltrona`, `chair`/`silla`, `gamer_chair`
+      - Sleep & Work: `bed`/`cama`, `desk`/`escritorio`, `gamer_desk` (RGB LED bar, dual monitors, riser, tempered-glass PC tower)
+      - Storage & Millwork: `bookshelf`/`librero`, `tv_unit`/`mueble_tv`, `wardrobe`/`closet`, `dining_table`/`comedor`, `coffee_table`/`mesa_centro`
+      - Architectural Accents & Decor: `acoustic_panel`/`listonado`, `boiserie_wall`, `floor_lamp`, `pendant_lamp`, `plant`, `curtain`/`blackout`
+    Supported `style` palettes (9 presets):
+      `minimalista`, `japandi`, `japones`, `clasico`, `contemporaneo`, `industrial`, `nordico`, `wabi_sabi`, `gamer`.
+    Set `save_to_library=True` to automatically save the generated component into `SKP_LIBRARY_DIR/<library_category>/`.
+    """
+    payload: dict[str, Any] = {
+        "furniture_type": furniture_type,
+        "style": style,
+        "x": x,
+        "y": y,
+        "z": z,
+        "rotation_deg": rotation_deg,
+    }
+    if name:
+        payload["name"] = name
+    for k, v in (
+        ("width_m", width_m),
+        ("depth_m", depth_m),
+        ("height_m", height_m),
+        ("primary_hex", primary_hex),
+        ("secondary_hex", secondary_hex),
+        ("accent_hex", accent_hex),
+        ("metal_hex", metal_hex),
+        ("led_hex", led_hex),
+        ("shelves", shelves),
+        ("dividers", dividers),
+        ("tag", tag),
+    ):
+        if v is not None:
+            payload[k] = v
+
+    if save_to_library:
+        cat_slug = _slug(library_category or furniture_type).lower()
+        fname = _slug(name or f"{furniture_type}_{style}").lower() + ".skp"
+        payload["save_to_library_path"] = str((settings.skp_library_dir / cat_slug / fname).resolve())
+
+    return _as_json(su.call("create_detailed_furniture", payload))
+
+
+@mcp.tool()
+def su_list_skp_library(category: str | None = None, query: str | None = None) -> str:
+    """List & smart-search local reusable .skp furniture/component files inside SKP_LIBRARY_DIR (v1.6.0).
+
+    Always call this BEFORE modeling generic furniture to reuse existing studio components in `D:\\Libreria_SKP`.
+    """
     base = settings.skp_library_dir
     search_root = (base / category) if category else base
     if not search_root.exists():
@@ -284,16 +356,39 @@ def su_list_skp_library(category: str | None = None) -> str:
             {
                 "library_dir": str(base),
                 "exists": False,
+                "count": 0,
                 "files": [],
-                "note": "Drop .skp models into category subfolders under SKP_LIBRARY_DIR.",
+                "entries": [],
+                "note": "Drop .skp models into category subfolders under SKP_LIBRARY_DIR or set save_to_library=True in su_create_detailed_furniture.",
             }
         )
-    files = sorted(
-        str(p.relative_to(base))
-        for p in search_root.rglob("*.skp")
-        if p.is_file()
-    )
-    return _as_json({"library_dir": str(base), "count": len(files), "files": files})
+
+    tokens = [tok for tok in (query or "").strip().lower().replace("-", " ").replace("_", " ").split() if tok]
+    entries: list[dict[str, Any]] = []
+    for p in sorted(search_root.rglob("*.skp")):
+        if not p.is_file():
+            continue
+        rel = str(p.relative_to(base)).replace("\\", "/")
+        hay = rel.lower().replace("-", " ").replace("_", " ")
+        if tokens and not any(tok in hay for tok in tokens):
+            continue
+        score = sum(1 for tok in tokens if tok in hay) if tokens else 0
+        parts = rel.split("/")
+        entries.append(
+            {
+                "relative_path": rel,
+                "category": parts[0] if len(parts) > 1 else "root",
+                "name": p.stem,
+                "size_kb": round(p.stat().st_size / 1024.0, 1),
+                "match_score": score,
+            }
+        )
+
+    if tokens:
+        entries.sort(key=lambda e: (-e["match_score"], e["relative_path"]))
+
+    files = [e["relative_path"] for e in entries]
+    return _as_json({"library_dir": str(base), "count": len(files), "query": query, "files": files, "entries": entries})
 
 
 @mcp.tool()
@@ -804,9 +899,13 @@ def su_manage_section_plane(
 def su_audit_ergonomics_collisions(
     min_walkway_m: float = 0.80,
     ignore_tags: list[str] | None = None,
+    audit_feng_shui: bool = True,
 ) -> str:
-    """Audit the active SketchUp 2025 model for 3D furniture/wall collisions, tight walkways (< `min_walkway_m`), and floating items."""
-    payload: dict[str, Any] = {"min_walkway_m": min_walkway_m}
+    """Audit the active SketchUp 2025 model for 3D furniture/wall collisions, tight walkways (< `min_walkway_m`), floating items, and Feng Shui spatial alignment (`audit_feng_shui=True`)."""
+    payload: dict[str, Any] = {
+        "min_walkway_m": min_walkway_m,
+        "audit_feng_shui": audit_feng_shui,
+    }
     if ignore_tags is not None:
         payload["ignore_tags"] = ignore_tags
     return _as_json(su.call("audit_ergonomics_collisions", payload))

@@ -99,6 +99,7 @@ def test_build_rbz_extension_archive(tmp_path: Path):
         "su_mcp_bridge/server.rb",
         "su_mcp_bridge/commands.rb",
         "su_mcp_bridge/modeling_pro.rb",
+        "su_mcp_bridge/furniture_studio.rb",
     }.issubset(names)
 
 

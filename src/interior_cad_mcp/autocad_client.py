@@ -676,7 +676,10 @@ class AutoCADClient:
         title: str | None = None,
         subtitle: str = "ESCALA 1:25 / 1:50  |  COTAS EN METROS",
     ) -> dict[str, Any]:
-        """Build a crisp flat 2D (Z=0) architectural interior elevation DXF from `su_extract_2d_elevation`."""
+        """Build a crisp flat 2D (Z=0) architectural interior elevation DXF with Hidden Line Removal (HLR)."""
+        from .hlr_engine import apply_hlr_to_view_data
+
+        elev_data = apply_hlr_to_view_data(elev_data)
         dxf_path.parent.mkdir(parents=True, exist_ok=True)
         doc = ezdxf.new("R2018", setup=True)
         _ensure_arch_standards(doc)
