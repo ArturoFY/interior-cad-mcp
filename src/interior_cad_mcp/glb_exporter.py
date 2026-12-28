@@ -228,20 +228,45 @@ def build_glb_from_sketchup_mesh(
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(header + json_chunk + bin_chunk)
 
-    # Transform SketchUp saved cameras into the exact same normalized glTF coordinate frame!
+    def _plane_su_to_gltf(sp_obj: dict[str, Any] | None) -> dict[str, Any] | None:
+        if not sp_obj:
+            return None
+        pl = sp_obj.get("plane_m") or sp_obj.get("plane")
+        if not pl or len(pl) != 4:
+            return None
+        a, b, c, d_m = float(pl[0]), float(pl[1]), float(pl[2]), float(pl[3])
+        # SketchUp: a*x_su + b*y_su + c*z_su + d_m >= 0
+        # glTF: x_su = x_g + cx, y_su = cy - z_g, z_su = y_g + min_z
+        # => a*x_g + c*y_g + (-b)*z_g + (a*cx + b*cy + c*min_z + d_m) >= 0
+        const_g = a * cx_su + b * cy_su + c * min_z_su + d_m
+        return {
+            "name": str(sp_obj.get("name") or "Corte"),
+            "symbol": str(sp_obj.get("symbol") or ""),
+            "normal": [round(a, 5), round(c, 5), round(-b, 5)],
+            "constant": round(const_g, 4),
+            "active": bool(sp_obj.get("active", False)),
+        }
+
+    # Transform SketchUp saved cameras & their active section planes into the exact normalized glTF frame!
     cameras_gltf: list[dict[str, Any]] = []
     for cam in mesh_data.get("cameras") or []:
-        eye = cam.get("eye_m")
-        tgt = cam.get("target_m")
+        eye = cam.get("eye_m") or cam.get("eye")
+        tgt = cam.get("target_m") or cam.get("target")
         if eye and tgt and len(eye) == 3 and len(tgt) == 3:
-            cameras_gltf.append(
-                {
-                    "name": str(cam.get("name") or "Vista"),
-                    "fov": float(cam.get("fov_deg") or 55.0),
-                    "eye": [round(float(eye[0]) - cx_su, 3), round(float(eye[2]) - min_z_su, 3), round(-(float(eye[1]) - cy_su), 3)],
-                    "target": [round(float(tgt[0]) - cx_su, 3), round(float(tgt[2]) - min_z_su, 3), round(-(float(tgt[1]) - cy_su), 3)],
-                }
-            )
+            cam_out: dict[str, Any] = {
+                "name": str(cam.get("name") or "Vista"),
+                "fov": float(cam.get("fov_deg") or cam.get("fov") or 55.0),
+                "eye": [round(float(eye[0]) - cx_su, 3), round(float(eye[2]) - min_z_su, 3), round(-(float(eye[1]) - cy_su), 3)],
+                "target": [round(float(tgt[0]) - cx_su, 3), round(float(tgt[2]) - min_z_su, 3), round(-(float(tgt[1]) - cy_su), 3)],
+            }
+            sp_g = _plane_su_to_gltf(cam.get("section_plane"))
+            if sp_g:
+                cam_out["section_plane"] = sp_g
+            cameras_gltf.append(cam_out)
+
+    section_planes_gltf = [
+        sp_g for sp_g in (_plane_su_to_gltf(sp) for sp in (mesh_data.get("section_planes") or [])) if sp_g is not None
+    ]
 
     size_kb = round(out.stat().st_size / 1024.0, 1)
     return {
@@ -251,4 +276,5 @@ def build_glb_from_sketchup_mesh(
         "materials_count": len(materials),
         "triangles_count": total_triangles,
         "cameras": cameras_gltf,
+        "section_planes": section_planes_gltf,
     }

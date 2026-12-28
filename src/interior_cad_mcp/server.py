@@ -1521,6 +1521,8 @@ def cad_publish_client_portal(
     model_glb_path: str | None = None,
     render_paths: list[str] | None = None,
     render_labels: list[str] | None = None,
+    render_scenes: list[str] | None = None,
+    render_modes: list[str] | None = None,
     plan_pdf_paths: list[str] | None = None,
     plan_labels: list[str] | None = None,
     boq_summary: dict[str, Any] | None = None,
@@ -1534,17 +1536,12 @@ def cad_publish_client_portal(
     publish_token: str | None = None,
     dry_run_local: bool = False,
 ) -> str:
-    """Publish a complete 3D interactive client presentation to the self-hosted VPS Client Portal (v1.1.0).
+    """Publish a complete 3D interactive client presentation to the self-hosted VPS Client Portal (v1.3.0).
 
-    Automatically extracts triangulated 3D meshes + saved SketchUp cameras from the active SketchUp 2025
-    model and compiles a web-ready glTF 2.0 `.glb` file (unless `model_glb_path` is provided or
-    `include_3d_from_sketchup=False`), then uploads `.glb`, Day/Night renders, PDF architectural sheets,
-    BOQ summary, and (hidden by default!) preliminary budget & melamine cutlist data to the VPS portal.
-
-    Budget & melamine visibility are strictly hidden (`show_budget=False`, `show_melamine=False`) by
-    default and can be toggled live anytime from the `/admin` dashboard.
-    Set `dry_run_local=True` to build the `.glb` and save a local preview bundle under `OUTPUT_DIR/portal_bundles/`
-    without making any network request.
+    Automatically extracts triangulated 3D meshes, saved SketchUp cameras, AND active `SectionPlane`s
+    (for real Three.js live clipping on section views!) from SketchUp 2025 into a glTF 2.0 `.glb`.
+    Uploads `.glb`, paired Day/Night renders (`render_scenes` + `render_modes` optional), PDF sheets,
+    BOQ summary, and (hidden by default!) budget & melamine data to the VPS portal.
     """
     slug = _slug(project_slug or title or "proyecto")
     bundle_dir = settings.output_dir / "portal_bundles" / slug
@@ -1552,6 +1549,7 @@ def cad_publish_client_portal(
 
     resolved_glb: Path | None = None
     extracted_cameras: list[dict[str, Any]] = []
+    extracted_section_planes: list[dict[str, Any]] = []
     glb_stats: dict[str, Any] | None = None
 
     if model_glb_path:
@@ -1565,6 +1563,7 @@ def cad_publish_client_portal(
         glb_stats = build_glb_from_sketchup_mesh(mesh_payload, out_glb)
         resolved_glb = out_glb
         extracted_cameras = glb_stats.get("cameras") or []
+        extracted_section_planes = glb_stats.get("section_planes") or []
 
     r_paths = [Path(p).expanduser().resolve() for p in (render_paths or []) if p]
     p_paths = [Path(p).expanduser().resolve() for p in (plan_pdf_paths or []) if p]
@@ -1577,7 +1576,10 @@ def cad_publish_client_portal(
         "location": location.strip(),
         "description": description.strip(),
         "cameras": extracted_cameras,
+        "section_planes": extracted_section_planes,
         "render_labels": render_labels or [],
+        "render_scenes": render_scenes or [],
+        "render_modes": render_modes or [],
         "plan_labels": plan_labels or [],
         "boq_summary": boq_summary or {},
         "budget": budget_data,

@@ -490,9 +490,212 @@ input:focus, select:focus, textarea:focus {
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
 }
 
+/* v1.3.0 — 3D Clipping Drawer, Auto-Tour Player, Render Stage Controls & Lightbox */
+.clip-drawer {
+  position: absolute;
+  top: 56px;
+  right: 12px;
+  width: 268px;
+  max-width: calc(100% - 24px);
+  background: rgba(13, 16, 22, 0.90);
+  backdrop-filter: blur(10px);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  padding: 13px 14px;
+  z-index: 12;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+}
+.clip-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 10px;
+}
+.clip-row {
+  margin-bottom: 10px;
+}
+.clip-row label {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.clip-row input[type="range"] {
+  width: 100%;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.clip-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 10px;
+}
+.clip-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: #fde68a;
+  background: rgba(214, 150, 48, 0.18);
+  border: 1px solid rgba(214, 150, 48, 0.55);
+  padding: 4px 10px;
+  border-radius: 999px;
+}
+.clip-badge button {
+  background: none;
+  border: none;
+  color: #fde68a;
+  cursor: pointer;
+  font-weight: 700;
+  padding: 0 2px;
+}
+
+.tour-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  background: rgba(11, 13, 17, 0.84);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  padding: 6px 10px;
+}
+.tour-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 130px;
+  flex: 1;
+}
+.tour-label {
+  font-size: 11px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 210px;
+}
+.tour-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+.tour-fill {
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  transition: width 0.12s linear;
+}
+.btn.rec-live {
+  border-color: rgba(239, 68, 68, 0.75);
+  background: rgba(239, 68, 68, 0.22);
+  color: #fecaca;
+}
+
+/* In-Place Render Controls & Active Thumbnail */
+.render-stage-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.render-mode-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.thumb-card {
+  position: relative;
+}
+.thumb-card.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(214, 150, 48, 0.35);
+}
+.thumb-badge {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(11, 13, 17, 0.80);
+  color: var(--accent);
+  border: 1px solid rgba(214, 150, 48, 0.45);
+}
+
+/* Fullscreen Lightbox Modal */
+.lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: rgba(5, 7, 11, 0.94);
+  backdrop-filter: blur(8px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+}
+.lightbox-stage {
+  position: relative;
+  max-width: 94vw;
+  max-height: 80vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.lightbox-stage img {
+  max-width: 92vw;
+  max-height: 78vh;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  object-fit: contain;
+  display: block;
+}
+.lightbox-nav {
+  position: fixed;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  background: rgba(15, 18, 26, 0.85);
+  color: #fff;
+  font-size: 20px;
+  cursor: pointer;
+}
+.lightbox-nav:hover { border-color: var(--accent); color: var(--accent); }
+.lightbox-nav.prev { left: 16px; }
+.lightbox-nav.next { right: 16px; }
+.lightbox-bar {
+  margin-top: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+.lightbox-caption {
+  font-size: 13px;
+  color: var(--text);
+  font-weight: 500;
+}
+
 @media (max-width: 720px) {
   .topbar { padding: 12px 16px; }
   .container { padding: 18px 14px 64px; }
-  .viewer-wrap { height: 390px; }
+  .viewer-wrap { height: 420px; }
   .pdf-frame { height: 420px; }
+  .clip-drawer { width: calc(100% - 24px); left: 12px; right: 12px; }
 }

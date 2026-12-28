@@ -555,24 +555,74 @@ module InteriorCadMcp
 
       collect_faces.call(model.active_entities, Geom::Transformation.new, nil, 'Model', 0)
 
-      cameras = model.pages.map do |pg|
-        cam = pg.camera
-        next nil unless cam
-
-        eye = cam.eye
-        tgt = cam.target
+      all_section_planes = model.active_entities.grep(Sketchup::SectionPlane).map do |sp|
+        pl = sp.get_plane
+        nx, ny, nz = pl[0].to_f, pl[1].to_f, pl[2].to_f
+        nlen = Math.sqrt(nx * nx + ny * ny + nz * nz)
+        nlen = 1.0 if nlen < 1e-9
         {
-          name: pg.name,
-          fov_deg: cam.perspective? ? cam.fov.round(1) : 45.0,
-          eye_m: [eye.x.to_m.round(3), eye.y.to_m.round(3), eye.z.to_m.round(3)],
-          target_m: [tgt.x.to_m.round(3), tgt.y.to_m.round(3), tgt.z.to_m.round(3)]
+          name: (sp.respond_to?(:name) && !sp.name.to_s.empty?) ? sp.name.to_s : "Corte_#{sp.persistent_id}",
+          symbol: sp.respond_to?(:symbol) ? sp.symbol.to_s : '',
+          active: sp.active?,
+          plane_m: [(nx / nlen).round(5), (ny / nlen).round(5), (nz / nlen).round(5), pl[3].to_f.to_m.round(4)]
         }
-      end.compact
+      end
+
+      pages = model.pages
+      prev_page = pages.selected_page
+      prev_trans = model.options['PageOptions']['ShowTransition'] rescue nil
+      cameras = []
+      begin
+        model.options['PageOptions']['ShowTransition'] = false if !prev_trans.nil? && !pages.empty?
+        pages.each do |pg|
+          cam = pg.camera
+          next unless cam
+
+          eye = cam.eye
+          tgt = cam.target
+          scene_sp = nil
+          if !all_section_planes.empty?
+            begin
+              pages.selected_page = pg
+              cuts_on = model.rendering_options['DisplaySectionCuts']
+              if cuts_on
+                act_sp = model.active_entities.grep(Sketchup::SectionPlane).find(&:active?)
+                if act_sp
+                  pl = act_sp.get_plane
+                  nx, ny, nz = pl[0].to_f, pl[1].to_f, pl[2].to_f
+                  nlen = Math.sqrt(nx * nx + ny * ny + nz * nz)
+                  nlen = 1.0 if nlen < 1e-9
+                  scene_sp = {
+                    name: (act_sp.respond_to?(:name) && !act_sp.name.to_s.empty?) ? act_sp.name.to_s : pg.name,
+                    symbol: act_sp.respond_to?(:symbol) ? act_sp.symbol.to_s : '',
+                    plane_m: [(nx / nlen).round(5), (ny / nlen).round(5), (nz / nlen).round(5), pl[3].to_f.to_m.round(4)]
+                  }
+                end
+              end
+            rescue StandardError
+              scene_sp = nil
+            end
+          end
+
+          cam_entry = {
+            name: pg.name,
+            fov_deg: cam.perspective? ? cam.fov.round(1) : 45.0,
+            eye_m: [eye.x.to_m.round(3), eye.y.to_m.round(3), eye.z.to_m.round(3)],
+            target_m: [tgt.x.to_m.round(3), tgt.y.to_m.round(3), tgt.z.to_m.round(3)]
+          }
+          cam_entry[:section_plane] = scene_sp if scene_sp
+          cameras << cam_entry
+        end
+      ensure
+        pages.selected_page = prev_page if prev_page && prev_page.valid?
+        model.options['PageOptions']['ShowTransition'] = prev_trans unless prev_trans.nil?
+      end
 
       {
         meshes: buckets.values,
         triangles_total: tri_total,
-        cameras: cameras
+        cameras: cameras,
+        section_planes: all_section_planes
       }
     end
 

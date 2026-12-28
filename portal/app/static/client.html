@@ -68,13 +68,14 @@
 
     <p id="projDesc" class="hidden" style="color: var(--muted); font-size: 14px; margin: 0 0 22px; max-width: 820px;"></p>
 
-    <!-- 1. Interactive 3D Viewer -->
+    <!-- 1. Interactive 3D Viewer (v1.3.0: Live Clipping + Auto-Tour + Video Recorder) -->
     <section id="sec3d" class="card hidden">
       <div class="card-header">
         <div class="card-title"><span class="dot"></span> Recorrido 3D Interactivo</div>
         <div style="display:flex; gap:6px; flex-wrap:wrap;">
           <button id="btnResetCam" class="btn sm">Vista General</button>
           <button id="btnTopCam" class="btn sm">Planta Cenital</button>
+          <button id="btnClipToggle" class="btn sm">&#9986; Corte 3D</button>
           <button id="btnWireframe" class="btn sm">Aristas</button>
           <button id="btnFullscreen" class="btn sm">Pantalla Completa</button>
         </div>
@@ -83,21 +84,66 @@
         <canvas id="viewerCanvas" class="viewer-canvas"></canvas>
         <div class="viewer-overlay-top">
           <div id="cameraBar" class="cam-bar"></div>
-          <div id="viewerLoading" class="viewer-hint">Cargando modelo 3D...</div>
+          <div style="display:flex; gap:6px; align-items:center;">
+            <div id="clipActiveBadge" class="clip-badge hidden">
+              <span id="clipBadgeText">Corte activo</span>
+              <button id="btnClearClipQuick" title="Quitar corte">&times;</button>
+            </div>
+            <div id="viewerLoading" class="viewer-hint">Cargando modelo 3D...</div>
+          </div>
         </div>
+
+        <!-- Live Section / Clipping Plane Controls Drawer -->
+        <div id="clipDrawer" class="clip-drawer hidden">
+          <div class="clip-drawer-head">
+            <span>&#9986; Cortes en Vivo (3D)</span>
+            <button id="btnClipClose" class="btn sm" style="padding:2px 7px;">&times;</button>
+          </div>
+          <div id="clipScenePresets" class="clip-presets"></div>
+          <div class="clip-row">
+            <label><span>Corte Techo / Altura (Y)</span><span id="clipYVal">100%</span></label>
+            <input id="clipY" type="range" min="5" max="100" value="100" />
+          </div>
+          <div class="clip-row">
+            <label><span>Corte Frontal (Z)</span><span id="clipZVal">100%</span></label>
+            <input id="clipZ" type="range" min="5" max="100" value="100" />
+          </div>
+          <div class="clip-row">
+            <label><span>Corte Lateral (X)</span><span id="clipXVal">100%</span></label>
+            <input id="clipX" type="range" min="5" max="100" value="100" />
+          </div>
+          <button id="btnClipReset" class="btn sm" style="width:100%;">Restaurar 3D Completo</button>
+        </div>
+
         <div class="viewer-overlay-bottom">
-          <div class="viewer-hint">Arrastra para rotar &bull; Pellizca o rueda para zoom &bull; Click derecho para desplazar</div>
+          <div class="tour-bar">
+            <button id="btnTourPlay" class="btn sm primary">&#9654; Recorrido</button>
+            <button id="btnTourSpeed" class="btn sm" title="Velocidad del recorrido">1x</button>
+            <div class="tour-progress-wrap">
+              <div id="tourLabel" class="tour-label">Recorrido interactivo listo</div>
+              <div class="tour-track"><div id="tourFill" class="tour-fill"></div></div>
+            </div>
+            <button id="btnRecordVideo" class="btn sm" title="Grabar recorrido en video WebM">&#9210; Grabar Video</button>
+          </div>
+          <div class="viewer-hint">Arrastra para rotar &bull; Rueda/pellizca para zoom &bull; Click derecho desplazar</div>
         </div>
       </div>
     </section>
 
-    <!-- 2. Renders Gallery + Day/Night Comparison Slider -->
+    <!-- 2. Renders Gallery + In-Place Day/Night Switcher & Lightbox (v1.3.0) -->
     <section id="secRenders" class="card hidden">
       <div class="card-header">
         <div class="card-title"><span class="dot"></span> Renders Fotorrealistas</div>
-        <div id="compareControls" class="hidden" style="display:flex; gap:8px; align-items:center; font-size:12px; color:var(--muted);">
-          Desliza para comparar Dia / Noche
+        <div class="render-mode-group">
+          <button id="btnModeCompare" class="btn sm hidden">&#9707; Comparar Dia / Noche</button>
+          <button id="btnModeDay" class="btn sm hidden">&#9728; Dia</button>
+          <button id="btnModeNight" class="btn sm hidden">&#9790; Noche</button>
+          <button id="btnOpenLightbox" class="btn sm">&#9974; Ampliar</button>
         </div>
+      </div>
+      <div id="renderStageBar" class="render-stage-bar hidden">
+        <div id="activeSceneTitle" style="font-size:13px; font-weight:600; color:var(--text);"></div>
+        <div id="variantPills" class="render-mode-group"></div>
       </div>
       <div id="compareBox" class="compare-box hidden">
         <img id="cmpRightImg" alt="Render Noche" />
@@ -108,8 +154,8 @@
         <span id="cmpLeftTag" class="compare-tag left">Dia</span>
         <span id="cmpRightTag" class="compare-tag right">Noche</span>
       </div>
-      <div id="singleRenderBox" class="hidden" style="border-radius:12px; overflow:hidden; border:1px solid var(--border);">
-        <img id="singleRenderImg" style="width:100%; max-height:580px; object-fit:cover; display:block;" alt="Render" />
+      <div id="singleRenderBox" class="hidden" style="border-radius:12px; overflow:hidden; border:1px solid var(--border); position:relative; cursor:zoom-in;">
+        <img id="singleRenderImg" style="width:100%; max-height:580px; object-fit:contain; background:#090b0f; display:block;" alt="Render" />
       </div>
       <div id="renderThumbs" class="thumb-strip"></div>
     </section>
@@ -191,6 +237,21 @@
       <div id="commentsList"></div>
     </section>
   </main>
+
+  <!-- Fullscreen Render Lightbox Modal -->
+  <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true">
+    <button id="lbPrev" class="lightbox-nav prev" title="Anterior">&#8249;</button>
+    <div class="lightbox-stage">
+      <img id="lbImg" alt="Render ampliado" />
+    </div>
+    <button id="lbNext" class="lightbox-nav next" title="Siguiente">&#8250;</button>
+    <div class="lightbox-bar">
+      <span id="lbCaption" class="lightbox-caption"></span>
+      <button id="lbToggleMode" class="btn sm hidden">Cambiar Dia / Noche</button>
+      <a id="lbDownload" class="btn sm primary" download>Descargar Imagen</a>
+      <button id="lbClose" class="btn sm">Cerrar (Esc)</button>
+    </div>
+  </div>
 
   <div id="toast" class="toast hidden"></div>
   <script type="module" src="/static/client.js"></script>

@@ -35,7 +35,7 @@ BRAND_DIR.mkdir(parents=True, exist_ok=True)
 
 db = PortalDB(DATA_DIR / "portal.db")
 
-app = FastAPI(title="Interior CAD 3D Studio Portal", version="1.1.0", docs_url=None, redoc_url=None)
+app = FastAPI(title="Interior CAD 3D Studio Portal", version="1.3.0", docs_url=None, redoc_url=None)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 ADMIN_COOKIE = "icp_admin_sess"
@@ -92,7 +92,7 @@ def _branding_payload() -> dict[str, Any]:
 
 @app.get("/health")
 def health() -> dict[str, Any]:
-    return {"status": "ok", "version": "1.1.0"}
+    return {"status": "ok", "version": "1.3.0"}
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -284,6 +284,7 @@ async def publish_project(
 
     manifest: dict[str, Any] = {
         "cameras": meta.get("cameras") or old_manifest.get("cameras") or [],
+        "section_planes": meta.get("section_planes") if meta.get("section_planes") is not None else (old_manifest.get("section_planes") or []),
         "boq_summary": meta.get("boq_summary") or old_manifest.get("boq_summary") or {},
         "budget": meta.get("budget") if meta.get("budget") is not None else old_manifest.get("budget"),
         "melamine": meta.get("melamine") if meta.get("melamine") is not None else old_manifest.get("melamine"),
@@ -301,6 +302,8 @@ async def publish_project(
     if renders:
         saved_renders = []
         render_labels = meta.get("render_labels") or []
+        render_scenes = meta.get("render_scenes") or []
+        render_modes = meta.get("render_modes") or []
         for idx, rf in enumerate(renders):
             if not rf.filename:
                 continue
@@ -309,7 +312,12 @@ async def publish_project(
             with dst.open("wb") as f:
                 shutil.copyfileobj(rf.file, f)
             lbl = render_labels[idx] if idx < len(render_labels) else Path(fname).stem.replace("_", " ").title()
-            saved_renders.append({"label": lbl, "filename": fname, "url": f"/files/{slug}/renders/{fname}"})
+            entry: dict[str, Any] = {"label": lbl, "filename": fname, "url": f"/files/{slug}/renders/{fname}"}
+            if idx < len(render_scenes) and render_scenes[idx]:
+                entry["scene"] = str(render_scenes[idx]).strip()
+            if idx < len(render_modes) and render_modes[idx]:
+                entry["mode"] = str(render_modes[idx]).strip().lower()
+            saved_renders.append(entry)
         manifest["renders"] = saved_renders
 
     if plans:

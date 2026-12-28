@@ -42,21 +42,35 @@ function renderStatusPill(status) {
   pill.classList.remove('hidden');
 }
 
-function initThreeViewer(glbUrl, cameras) {
+function escapeHtml(s) {
+  return String(s || '').replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+}
+
+// =============================================================================
+// 1. THREE.JS INTERACTIVE 3D VIEWER + LIVE SECTION CLIPPING + AUTO-TOUR (v1.3.0)
+// =============================================================================
+
+let threeInitialized = false;
+
+function initThreeViewer(glbUrl, cameras, sectionPlanes) {
+  if (threeInitialized) return;
+  threeInitialized = true;
+
   const wrap = $('viewerWrap');
   const canvas = $('viewerCanvas');
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, preserveDrawingBuffer: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.08;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.localClippingEnabled = true;
 
   const scene = new THREE.Scene();
   const pmrem = new THREE.PMREMGenerator(renderer);
   scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
 
-  const camera = new THREE.PerspectiveCamera(50, wrap.clientWidth / wrap.clientHeight, 0.05, 200);
+  const camera = new THREE.PerspectiveCamera(50, wrap.clientWidth / wrap.clientHeight, 0.05, 250);
   camera.position.set(5, 4, 6);
 
   const controls = new OrbitControls(camera, renderer.domElement);
@@ -65,8 +79,7 @@ function initThreeViewer(glbUrl, cameras) {
   controls.maxPolarAngle = Math.PI * 0.495;
 
   // Architectural studio 3-point lighting + subtle floor grid
-  const hemi = new THREE.HemisphereLight(0xfffbf4, 0x1e2230, 0.85);
-  scene.add(hemi);
+  scene.add(new THREE.HemisphereLight(0xfffbf4, 0x1e2230, 0.85));
   const key = new THREE.DirectionalLight(0xfff5e4, 1.35);
   key.position.set(8, 12, 8);
   key.castShadow = true;
@@ -80,13 +93,202 @@ function initThreeViewer(glbUrl, cameras) {
   scene.add(grid);
 
   let loadedRoot = null;
+  let modelBox = new THREE.Box3(new THREE.Vector3(-2, 0, -2), new THREE.Vector3(2, 2.8, 2));
   let defaultPos = new THREE.Vector3(5, 4, 6);
   let defaultTarget = new THREE.Vector3(0, 1, 0);
   let modelRadius = 4;
 
+  // --- Clipping State (THREE.Plane) ---
+  let activeSceneClip = null; // { name, plane: THREE.Plane }
+  const sliderPlanes = {
+    y: new THREE.Plane(new THREE.Vector3(0, -1, 0), 100),
+    z: new THREE.Plane(new THREE.Vector3(0, 0, -1), 100),
+    x: new THREE.Plane(new THREE.Vector3(-1, 0, 0), 100),
+  };
+
+  function applyClippingPlanes() {
+    const planes = [];
+    const badgeParts = [];
+    if (activeSceneClip) {
+      planes.push(activeSceneClip.plane);
+      badgeParts.push(activeSceneClip.name);
+    }
+    const yPct = Number($('clipY').value);
+    const zPct = Number($('clipZ').value);
+    const xPct = Number($('clipX').value);
+
+    if (yPct < 100) {
+      const yCut = modelBox.min.y + (modelBox.max.y - modelBox.min.y) * (yPct / 100) + 0.02;
+      sliderPlanes.y.constant = yCut;
+      planes.push(sliderPlanes.y);
+      badgeParts.push(`Altura ${yPct}%`);
+    }
+    if (zPct < 100) {
+      const zCut = modelBox.min.z + (modelBox.max.z - modelBox.min.z) * (zPct / 100) + 0.02;
+      sliderPlanes.z.constant = zCut;
+      planes.push(sliderPlanes.z);
+      badgeParts.push(`Frontal ${zPct}%`);
+    }
+    if (xPct < 100) {
+      const xCut = modelBox.min.x + (modelBox.max.x - modelBox.min.x) * (xPct / 100) + 0.02;
+      sliderPlanes.x.constant = xCut;
+      planes.push(sliderPlanes.x);
+      badgeParts.push(`Lateral ${xPct}%`);
+    }
+
+    renderer.clippingPlanes = planes;
+    if (planes.length > 0) {
+      $('clipBadgeText').textContent = `Corte activo: ${badgeParts.join(' + ')}`;
+      $('clipActiveBadge').classList.remove('hidden');
+      $('btnClipToggle').classList.add('active');
+    } else {
+      $('clipActiveBadge').classList.add('hidden');
+      if ($('clipDrawer').classList.contains('hidden')) {
+        $('btnClipToggle').classList.remove('active');
+      }
+    }
+  }
+
+  function setSceneClip(spObj) {
+    if (!spObj || !spObj.normal || spObj.normal.length !== 3) {
+      activeSceneClip = null;
+    } else {
+      const n = new THREE.Vector3(spObj.normal[0], spObj.normal[1], spObj.normal[2]).normalize();
+      activeSceneClip = {
+        name: spObj.name || spObj.symbol || 'Corte SketchUp',
+        plane: new THREE.Plane(n, Number(spObj.constant || 0)),
+      };
+    }
+    applyClippingPlanes();
+  }
+
+  function resetAllClipping() {
+    activeSceneClip = null;
+    $('clipY').value = '100'; $('clipYVal').textContent = '100%';
+    $('clipZ').value = '100'; $('clipZVal').textContent = '100%';
+    $('clipX').value = '100'; $('clipXVal').textContent = '100%';
+    applyClippingPlanes();
+  }
+
+  // --- Smooth Camera Flight ---
+  let flight = null;
+
+  function flyToCamera(eyeArr, targetArr, fov, durationMs = 850, spObj = undefined) {
+    if (spObj !== undefined) setSceneClip(spObj);
+    flight = {
+      startTime: performance.now(),
+      duration: Math.max(150, durationMs),
+      fromPos: camera.position.clone(),
+      toPos: new THREE.Vector3(eyeArr[0], eyeArr[1], eyeArr[2]),
+      fromTgt: controls.target.clone(),
+      toTgt: new THREE.Vector3(targetArr[0], targetArr[1], targetArr[2]),
+      fromFov: camera.fov,
+      toFov: fov || 52,
+    };
+  }
+
+  function easeInOutCubic(t) {
+    return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+  }
+
+  // --- Auto-Tour Interactive Player + WebM Video Recorder ---
+  const camList = Array.isArray(cameras) ? cameras : [];
+  const tourSpeeds = [0.5, 1, 2];
+  let tourSpeedIdx = 1;
+  let tourPlaying = false;
+  let tourElapsed = 0;
+  let tourLastTs = 0;
+  let tourActiveStep = -1;
+
+  function updateTourUI(labelText, pct) {
+    $('tourLabel').textContent = labelText;
+    $('tourFill').style.width = `${Math.max(0, Math.min(100, pct))}%`;
+    $('btnTourPlay').innerHTML = tourPlaying ? '&#9208; Pausar' : '&#9654; Recorrido';
+  }
+
+  function stopTour(silent = false) {
+    if (!tourPlaying) return;
+    tourPlaying = false;
+    updateTourUI('Recorrido en pausa', parseFloat($('tourFill').style.width) || 0);
+    if (!silent) showToast('Recorrido pausado — puedes explorar libremente.');
+  }
+
+  function startTour() {
+    flight = null;
+    tourPlaying = true;
+    tourLastTs = performance.now();
+    if (camList.length >= 2) {
+      updateTourUI(`Escena 1/${camList.length} — ${camList[0].name}`, 0);
+    } else {
+      updateTourUI('Recorrido orbital 360°', 0);
+    }
+  }
+
+  $('btnTourPlay').onclick = () => {
+    if (tourPlaying) stopTour(true);
+    else startTour();
+  };
+
+  $('btnTourSpeed').onclick = () => {
+    tourSpeedIdx = (tourSpeedIdx + 1) % tourSpeeds.length;
+    $('btnTourSpeed').textContent = `${tourSpeeds[tourSpeedIdx]}x`;
+  };
+
+  // Auto-pause tour immediately if user touches/drags/zooms canvas
+  controls.addEventListener('start', () => {
+    flight = null;
+    if (tourPlaying) stopTour(false);
+  });
+
+  // WebM Video Recorder via MediaRecorder
+  let mediaRecorder = null;
+  let recordedChunks = [];
+
+  $('btnRecordVideo').onclick = () => {
+    if (mediaRecorder && mediaRecorder.state === 'recording') {
+      mediaRecorder.stop();
+      return;
+    }
+    if (typeof canvas.captureStream !== 'function' || typeof MediaRecorder === 'undefined') {
+      showToast('Tu navegador no soporta grabacion directa de video.');
+      return;
+    }
+    try {
+      const stream = canvas.captureStream(30);
+      const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+        ? 'video/webm;codecs=vp9'
+        : 'video/webm';
+      recordedChunks = [];
+      mediaRecorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 4_500_000 });
+      mediaRecorder.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) recordedChunks.push(ev.data); };
+      mediaRecorder.onstop = () => {
+        $('btnRecordVideo').classList.remove('rec-live');
+        $('btnRecordVideo').innerHTML = '&#9210; Grabar Video';
+        if (recordedChunks.length) {
+          const blob = new Blob(recordedChunks, { type: 'video/webm' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `${slug || 'proyecto'}_recorrido_3d.webm`;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 4000);
+          showToast('Video WebM descargado correctamente.');
+        }
+      };
+      mediaRecorder.start();
+      $('btnRecordVideo').classList.add('rec-live');
+      $('btnRecordVideo').innerHTML = '&#9209; Detener Video';
+      if (!tourPlaying) startTour();
+      showToast('Grabando recorrido 3D... presiona Detener para descargar el video.');
+    } catch {
+      showToast('No se pudo iniciar la grabacion en este navegador.');
+    }
+  };
+
   function resize() {
     const w = wrap.clientWidth;
     const h = wrap.clientHeight;
+    if (!w || !h) return;
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
     renderer.setSize(w, h, false);
@@ -94,22 +296,15 @@ function initThreeViewer(glbUrl, cameras) {
   resize();
   window.addEventListener('resize', resize);
 
-  function setCameraSmooth(eye, target, fov) {
-    if (fov) { camera.fov = fov; camera.updateProjectionMatrix(); }
-    camera.position.set(eye[0], eye[1], eye[2]);
-    controls.target.set(target[0], target[1], target[2]);
-    controls.update();
-  }
-
   const loader = new GLTFLoader();
   loader.load(
     glbUrl,
     (gltf) => {
       loadedRoot = gltf.scene;
       scene.add(loadedRoot);
-      const box = new THREE.Box3().setFromObject(loadedRoot);
-      const center = box.getCenter(new THREE.Vector3());
-      const size = box.getSize(new THREE.Vector3());
+      modelBox = new THREE.Box3().setFromObject(loadedRoot);
+      const center = modelBox.getCenter(new THREE.Vector3());
+      const size = modelBox.getSize(new THREE.Vector3());
       modelRadius = Math.max(size.x, size.y, size.z, 2.0);
       defaultTarget.copy(center);
       defaultPos.set(center.x + modelRadius * 1.1, center.y + modelRadius * 0.85, center.z + modelRadius * 1.15);
@@ -124,30 +319,63 @@ function initThreeViewer(glbUrl, cameras) {
     }
   );
 
-  // Camera buttons for SketchUp saved scenes
+  // Camera buttons for SketchUp saved scenes (automatically sync each scene's SectionPlane!)
   const camBar = $('cameraBar');
   camBar.innerHTML = '';
-  (cameras || []).forEach((c) => {
+  camList.forEach((c, idx) => {
     const b = document.createElement('button');
     b.className = 'btn sm';
-    b.textContent = c.name || 'Vista';
-    b.onclick = () => setCameraSmooth(c.eye, c.target, c.fov || 55);
+    const hasCut = Boolean(c.section_plane && c.section_plane.normal);
+    b.innerHTML = hasCut ? `&#9986; ${escapeHtml(c.name || 'Corte')}` : escapeHtml(c.name || `Vista ${idx + 1}`);
+    b.onclick = () => {
+      stopTour(true);
+      camBar.querySelectorAll('.btn').forEach((x) => x.classList.remove('active'));
+      b.classList.add('active');
+      flyToCamera(c.eye, c.target, c.fov || 54, 850, hasCut ? c.section_plane : null);
+    };
     camBar.appendChild(b);
   });
 
+  // Named SketchUp SectionPlane presets inside Clipping Drawer
+  const presetWrap = $('clipScenePresets');
+  presetWrap.innerHTML = '';
+  (sectionPlanes || []).forEach((sp) => {
+    const pb = document.createElement('button');
+    pb.className = 'btn sm';
+    pb.textContent = sp.name || sp.symbol || 'Corte';
+    pb.onclick = () => setSceneClip(sp);
+    presetWrap.appendChild(pb);
+  });
+
+  // Clipping drawer UI events
+  $('btnClipToggle').onclick = () => {
+    const hidden = $('clipDrawer').classList.toggle('hidden');
+    if (!hidden) $('btnClipToggle').classList.add('active');
+    else if (renderer.clippingPlanes.length === 0) $('btnClipToggle').classList.remove('active');
+  };
+  $('btnClipClose').onclick = () => {
+    $('clipDrawer').classList.add('hidden');
+    if (renderer.clippingPlanes.length === 0) $('btnClipToggle').classList.remove('active');
+  };
+  ['clipY', 'clipZ', 'clipX'].forEach((id) => {
+    $(id).addEventListener('input', () => {
+      $(`${id}Val`).textContent = `${$(id).value}%`;
+      applyClippingPlanes();
+    });
+  });
+  $('btnClipReset').onclick = resetAllClipping;
+  $('btnClearClipQuick').onclick = resetAllClipping;
+
   $('btnResetCam').onclick = () => {
-    camera.fov = 50;
-    camera.updateProjectionMatrix();
-    camera.position.copy(defaultPos);
-    controls.target.copy(defaultTarget);
-    controls.update();
+    stopTour(true);
+    camBar.querySelectorAll('.btn').forEach((x) => x.classList.remove('active'));
+    resetAllClipping();
+    flyToCamera([defaultPos.x, defaultPos.y, defaultPos.z], [defaultTarget.x, defaultTarget.y, defaultTarget.z], 50, 750, null);
   };
   $('btnTopCam').onclick = () => {
-    camera.fov = 45;
-    camera.updateProjectionMatrix();
-    camera.position.set(defaultTarget.x, defaultTarget.y + modelRadius * 1.75, defaultTarget.z + 0.01);
-    controls.target.copy(defaultTarget);
-    controls.update();
+    stopTour(true);
+    camBar.querySelectorAll('.btn').forEach((x) => x.classList.remove('active'));
+    flyToCamera([defaultTarget.x, defaultTarget.y + modelRadius * 1.75, defaultTarget.z + 0.01], [defaultTarget.x, defaultTarget.y, defaultTarget.z], 45, 750);
   };
   let wireOn = false;
   $('btnWireframe').onclick = () => {
@@ -164,35 +392,107 @@ function initThreeViewer(glbUrl, cameras) {
     else document.exitFullscreen?.();
   };
 
-  function animate() {
+  function animate(now) {
     requestAnimationFrame(animate);
+
+    // 1. Handle smooth camera flight
+    if (flight) {
+      const t = Math.min(1, (now - flight.startTime) / flight.duration);
+      const e = easeInOutCubic(t);
+      camera.position.lerpVectors(flight.fromPos, flight.toPos, e);
+      controls.target.lerpVectors(flight.fromTgt, flight.toTgt, e);
+      camera.fov = flight.fromFov + (flight.toFov - flight.fromFov) * e;
+      camera.updateProjectionMatrix();
+      if (t >= 1) flight = null;
+    }
+
+    // 2. Handle Auto-Tour playback
+    if (tourPlaying) {
+      const dt = Math.min(0.1, (now - (tourLastTs || now)) / 1000) * tourSpeeds[tourSpeedIdx];
+      tourLastTs = now;
+      tourElapsed += dt;
+
+      if (camList.length >= 2) {
+        const segTravel = 3.2; // seconds flying between scenes
+        const segHold = 1.4;   // seconds dwelling on each scene
+        const segTotal = segTravel + segHold;
+        const totalDur = camList.length * segTotal;
+        const loopT = tourElapsed % totalDur;
+        const idx = Math.floor(loopT / segTotal);
+        const nextIdx = (idx + 1) % camList.length;
+        const localT = loopT - idx * segTotal;
+        const cA = camList[idx];
+        const cB = camList[nextIdx];
+
+        if (idx !== tourActiveStep) {
+          tourActiveStep = idx;
+          setSceneClip(cA.section_plane || null);
+        }
+
+        if (localT <= segHold) {
+          camera.position.set(cA.eye[0], cA.eye[1], cA.eye[2]);
+          controls.target.set(cA.target[0], cA.target[1], cA.target[2]);
+          camera.fov = cA.fov || 54;
+          camera.updateProjectionMatrix();
+        } else {
+          const u = easeInOutCubic((localT - segHold) / segTravel);
+          camera.position.set(
+            cA.eye[0] + (cB.eye[0] - cA.eye[0]) * u,
+            cA.eye[1] + (cB.eye[1] - cA.eye[1]) * u,
+            cA.eye[2] + (cB.eye[2] - cA.eye[2]) * u
+          );
+          controls.target.set(
+            cA.target[0] + (cB.target[0] - cA.target[0]) * u,
+            cA.target[1] + (cB.target[1] - cA.target[1]) * u,
+            cA.target[2] + (cB.target[2] - cA.target[2]) * u
+          );
+          camera.fov = (cA.fov || 54) + ((cB.fov || 54) - (cA.fov || 54)) * u;
+          camera.updateProjectionMatrix();
+        }
+        updateTourUI(`Escena ${idx + 1}/${camList.length} — ${cA.name}`, (loopT / totalDur) * 100);
+      } else {
+        // 360-degree architectural studio orbit when < 2 saved cameras exist
+        const orbitDur = 18.0;
+        const ang = ((tourElapsed % orbitDur) / orbitDur) * Math.PI * 2;
+        const r = modelRadius * 1.45;
+        camera.position.set(
+          defaultTarget.x + Math.cos(ang) * r,
+          defaultTarget.y + modelRadius * 0.72,
+          defaultTarget.z + Math.sin(ang) * r
+        );
+        controls.target.copy(defaultTarget);
+        updateTourUI('Recorrido orbital 360°', ((tourElapsed % orbitDur) / orbitDur) * 100);
+      }
+    }
+
     controls.update();
     renderer.render(scene, camera);
   }
-  animate();
+  requestAnimationFrame(animate);
 }
 
-function initCompareSlider(leftRender, rightRender) {
+// =============================================================================
+// 2. IN-PLACE DAY <-> NIGHT RENDER GALLERY + FULLSCREEN LIGHTBOX (v1.3.0)
+// =============================================================================
+
+let compareSliderBound = false;
+
+function bindCompareSliderOnce() {
+  if (compareSliderBound) return;
+  compareSliderBound = true;
   const box = $('compareBox');
   const topWrap = $('cmpTopWrap');
   const handle = $('cmpHandle');
-  $('cmpLeftImg').src = leftRender.url;
-  $('cmpRightImg').src = rightRender.url;
-  $('cmpLeftTag').textContent = leftRender.label || 'Dia';
-  $('cmpRightTag').textContent = rightRender.label || 'Noche';
-  box.classList.remove('hidden');
-  $('compareControls').classList.remove('hidden');
+  let dragging = false;
 
-  let pct = 50;
   function applySplit(p) {
-    pct = Math.max(4, Math.min(96, p));
+    const pct = Math.max(4, Math.min(96, p));
     topWrap.style.width = pct + '%';
     $('cmpLeftImg').style.width = (10000 / pct) + '%';
     handle.style.left = pct + '%';
   }
-  applySplit(50);
+  window._applyCompareSplit = applySplit;
 
-  let dragging = false;
   function moveFromClientX(cx) {
     const rect = box.getBoundingClientRect();
     applySplit(((cx - rect.left) / rect.width) * 100);
@@ -201,6 +501,220 @@ function initCompareSlider(leftRender, rightRender) {
   window.addEventListener('pointermove', (e) => { if (dragging) moveFromClientX(e.clientX); });
   window.addEventListener('pointerup', () => { dragging = false; });
 }
+
+function classifyRenderMode(r) {
+  if (r.mode) return r.mode.toLowerCase();
+  const text = `${r.label || ''} ${r.filename || ''}`.toLowerCase();
+  if (/noche|night|nocturn|gamer|led|calid|fri[ao]|evening|dark/.test(text)) return 'night';
+  if (/d[ií]a|day|natural|sol|ma[ñn]ana|diurn/.test(text)) return 'day';
+  return 'other';
+}
+
+function inferSceneKey(r, idx) {
+  if (r.scene) return r.scene.trim();
+  const raw = (r.label || r.filename || `Vista ${idx + 1}`)
+    .replace(/\.(png|jpe?g|webp)$/i, '')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\b(v\d+|final|hd|4k|render|dia|d[ií]a|day|natural|noche|night|nocturna|c[aá]lida|calida|fr[ií]a|fria|gamer|tarde|atardecer|luz|iluminaci[oó]n)\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return raw || `Vista ${idx + 1}`;
+}
+
+function groupRendersByScene(renders) {
+  const map = new Map();
+  const ordered = [];
+  renders.forEach((r, idx) => {
+    const mode = classifyRenderMode(r);
+    const keyRaw = inferSceneKey(r, idx);
+    const keyNorm = keyRaw.toLowerCase();
+    if (!map.has(keyNorm)) {
+      const grp = { title: keyRaw, day: null, night: null, items: [] };
+      map.set(keyNorm, grp);
+      ordered.push(grp);
+    }
+    const grp = map.get(keyNorm);
+    const item = { ...r, _mode: mode, _flatIdx: idx };
+    grp.items.push(item);
+    if (mode === 'day' && !grp.day) grp.day = item;
+    else if (mode === 'night' && !grp.night) grp.night = item;
+  });
+
+  // Backwards-compatible convenience: if there are exactly 2 renders with different names and neither grouped, pair them for Day/Night compare
+  if (ordered.length === 2 && ordered[0].items.length === 1 && ordered[1].items.length === 1) {
+    const a = ordered[0].items[0];
+    const b = ordered[1].items[0];
+    if ((a._mode === 'day' && b._mode === 'night') || (a._mode === 'night' && b._mode === 'day')) {
+      return [{
+        title: 'Vista Principal',
+        day: a._mode === 'day' ? a : b,
+        night: a._mode === 'night' ? a : b,
+        items: [a, b],
+      }];
+    }
+  }
+  return ordered;
+}
+
+function initRenderGallery(renders) {
+  if (!renders || !renders.length) return;
+  $('secRenders').classList.remove('hidden');
+  bindCompareSliderOnce();
+
+  const groups = groupRendersByScene(renders);
+  let activeGroupIdx = 0;
+  let activeViewMode = 'compare'; // 'compare' | 'single'
+  let activeItem = null;
+
+  function renderActiveStage() {
+    const grp = groups[activeGroupIdx] || groups[0];
+    const leftPair = grp.day || grp.items[0];
+    const rightPair = grp.night || (grp.items.length > 1 ? grp.items[1] : null);
+    const canCompare = Boolean(leftPair && rightPair && leftPair.url !== rightPair.url);
+
+    if (!activeItem || !grp.items.some((x) => x.url === activeItem.url)) {
+      activeItem = leftPair;
+    }
+    if (activeViewMode === 'compare' && !canCompare) {
+      activeViewMode = 'single';
+    }
+
+    $('renderStageBar').classList.remove('hidden');
+    $('activeSceneTitle').textContent = `${grp.title} (${grp.items.length} ${grp.items.length === 1 ? 'vista' : 'variantes'})`;
+
+    // Mode buttons in header
+    $('btnModeCompare').classList.toggle('hidden', !canCompare);
+    $('btnModeDay').classList.toggle('hidden', !grp.day);
+    $('btnModeNight').classList.toggle('hidden', !grp.night);
+    $('btnModeCompare').classList.toggle('active', activeViewMode === 'compare');
+    $('btnModeDay').classList.toggle('active', activeViewMode === 'single' && grp.day && activeItem.url === grp.day.url);
+    $('btnModeNight').classList.toggle('active', activeViewMode === 'single' && grp.night && activeItem.url === grp.night.url);
+
+    // Extra variant pills when a scene has multiple variants (e.g. Dia, Noche Calida, Noche Fria, Gamer)
+    const pillsWrap = $('variantPills');
+    pillsWrap.innerHTML = '';
+    if (grp.items.length > 1) {
+      grp.items.forEach((it) => {
+        const pb = document.createElement('button');
+        pb.className = 'btn sm' + (activeViewMode === 'single' && activeItem.url === it.url ? ' active' : '');
+        pb.textContent = it.label || 'Variante';
+        pb.onclick = () => {
+          activeViewMode = 'single';
+          activeItem = it;
+          renderActiveStage();
+        };
+        pillsWrap.appendChild(pb);
+      });
+    }
+
+    if (activeViewMode === 'compare' && canCompare) {
+      $('singleRenderBox').classList.add('hidden');
+      $('compareBox').classList.remove('hidden');
+      $('cmpLeftImg').src = leftPair.url;
+      $('cmpRightImg').src = rightPair.url;
+      $('cmpLeftTag').textContent = leftPair.label || 'Dia';
+      $('cmpRightTag').textContent = rightPair.label || 'Noche';
+      window._applyCompareSplit?.(50);
+    } else {
+      $('compareBox').classList.add('hidden');
+      $('singleRenderBox').classList.remove('hidden');
+      $('singleRenderImg').src = activeItem.url;
+      $('singleRenderImg').alt = activeItem.label || 'Render';
+    }
+
+    // Highlight active thumbnail card
+    $('renderThumbs').querySelectorAll('.thumb-card').forEach((card, i) => {
+      card.classList.toggle('active', i === activeGroupIdx);
+    });
+  }
+
+  $('btnModeCompare').onclick = () => { activeViewMode = 'compare'; renderActiveStage(); };
+  $('btnModeDay').onclick = () => {
+    const grp = groups[activeGroupIdx];
+    if (grp?.day) { activeItem = grp.day; activeViewMode = 'single'; renderActiveStage(); }
+  };
+  $('btnModeNight').onclick = () => {
+    const grp = groups[activeGroupIdx];
+    if (grp?.night) { activeItem = grp.night; activeViewMode = 'single'; renderActiveStage(); }
+  };
+
+  // Build scene thumbnail strip (clicking swaps main stage IN-PLACE — zero new tabs!)
+  const strip = $('renderThumbs');
+  strip.innerHTML = '';
+  groups.forEach((grp, gIdx) => {
+    const cover = grp.day || grp.items[0];
+    const card = document.createElement('div');
+    card.className = 'thumb-card';
+    const hasBoth = Boolean(grp.day && grp.night);
+    const badgeHtml = hasBoth
+      ? `<span class="thumb-badge">Dia / Noche</span>`
+      : grp.items.length > 1
+        ? `<span class="thumb-badge">${grp.items.length} vistas</span>`
+        : '';
+    card.innerHTML = `${badgeHtml}<img src="${cover.url}" alt="${escapeHtml(grp.title)}" /><div class="cap">${escapeHtml(grp.title)}</div>`;
+    card.onclick = () => {
+      activeGroupIdx = gIdx;
+      activeItem = grp.day || grp.items[0];
+      activeViewMode = (grp.day && grp.night) || grp.items.length >= 2 ? 'compare' : 'single';
+      renderActiveStage();
+    };
+    strip.appendChild(card);
+  });
+
+  // --- Fullscreen Lightbox Modal ---
+  let lbFlatIdx = 0;
+
+  function showLightboxAt(idx) {
+    lbFlatIdx = (idx + renders.length) % renders.length;
+    const item = renders[lbFlatIdx];
+    $('lbImg').src = item.url;
+    $('lbCaption').textContent = `${item.label || 'Render'}  (${lbFlatIdx + 1}/${renders.length})`;
+    $('lbDownload').href = item.url;
+    $('lbDownload').download = item.filename || 'render.png';
+
+    // Check if current scene has a Day/Night counterpart for 1-click toggle inside Lightbox
+    const grp = groups.find((g) => g.items.some((x) => x._flatIdx === lbFlatIdx));
+    const pairBtn = $('lbToggleMode');
+    if (grp && grp.day && grp.night) {
+      const isNight = grp.night._flatIdx === lbFlatIdx;
+      pairBtn.textContent = isNight ? '☀ Ver version Dia' : '☾ Ver version Noche';
+      pairBtn.classList.remove('hidden');
+      pairBtn.onclick = () => showLightboxAt(isNight ? grp.day._flatIdx : grp.night._flatIdx);
+    } else {
+      pairBtn.classList.add('hidden');
+    }
+    $('lightbox').classList.remove('hidden');
+  }
+
+  function openCurrentInLightbox() {
+    const idx = activeItem && typeof activeItem._flatIdx === 'number' ? activeItem._flatIdx : 0;
+    showLightboxAt(idx);
+  }
+
+  $('btnOpenLightbox').onclick = openCurrentInLightbox;
+  $('singleRenderBox').onclick = openCurrentInLightbox;
+  $('lbPrev').onclick = () => showLightboxAt(lbFlatIdx - 1);
+  $('lbNext').onclick = () => showLightboxAt(lbFlatIdx + 1);
+  $('lbClose').onclick = () => $('lightbox').classList.add('hidden');
+  $('lightbox').addEventListener('click', (e) => {
+    if (e.target === $('lightbox')) $('lightbox').classList.add('hidden');
+  });
+  window.addEventListener('keydown', (e) => {
+    if ($('lightbox').classList.contains('hidden')) return;
+    if (e.key === 'Escape') $('lightbox').classList.add('hidden');
+    if (e.key === 'ArrowLeft') showLightboxAt(lbFlatIdx - 1);
+    if (e.key === 'ArrowRight') showLightboxAt(lbFlatIdx + 1);
+  });
+
+  // Initial stage render
+  activeViewMode = groups[0] && ((groups[0].day && groups[0].night) || groups[0].items.length >= 2) ? 'compare' : 'single';
+  activeItem = groups[0]?.day || groups[0]?.items[0];
+  renderActiveStage();
+}
+
+// =============================================================================
+// 3. COMMENTS, DATA LOADING, PIN & FEEDBACK
+// =============================================================================
 
 function renderComments(comments) {
   const list = $('commentsList');
@@ -217,10 +731,6 @@ function renderComments(comments) {
       <div style="font-size:13px;">${escapeHtml(c.message)}</div>
     </div>
   `).join('');
-}
-
-function escapeHtml(s) {
-  return String(s || '').replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
 }
 
 async function loadProject() {
@@ -252,31 +762,15 @@ async function loadProject() {
 
   const m = data.manifest || {};
 
-  // 1. 3D Model
+  // 1. 3D Model + SectionPlanes + Auto-Tour
   if (m.model_glb) {
     $('sec3d').classList.remove('hidden');
-    initThreeViewer(m.model_glb, m.cameras || []);
+    initThreeViewer(m.model_glb, m.cameras || [], m.section_planes || []);
   }
 
-  // 2. Renders + Day/Night Comparison
-  const renders = m.renders || [];
-  if (renders.length >= 1) {
-    $('secRenders').classList.remove('hidden');
-    if (renders.length >= 2) {
-      initCompareSlider(renders[0], renders[1]);
-    } else {
-      $('singleRenderImg').src = renders[0].url;
-      $('singleRenderBox').classList.remove('hidden');
-    }
-    const strip = $('renderThumbs');
-    strip.innerHTML = '';
-    renders.forEach((r) => {
-      const card = document.createElement('div');
-      card.className = 'thumb-card';
-      card.innerHTML = `<img src="${r.url}" alt="${escapeHtml(r.label)}" /><div class="cap">${escapeHtml(r.label)}</div>`;
-      card.onclick = () => window.open(r.url, '_blank');
-      strip.appendChild(card);
-    });
+  // 2. Renders + In-Place Day/Night Comparison & Lightbox
+  if ((m.renders || []).length >= 1) {
+    initRenderGallery(m.renders);
   }
 
   // 3. Architectural Plans (PDF)
