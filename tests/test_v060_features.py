@@ -212,7 +212,7 @@ def test_2d_blocks_external_template_and_visual_qa(tmp_path: Path):
     assert qa["status"] == "PASS", f"Unexpected QA issues: {qa['issues']}"
     assert qa["qa_score"] == 100
     assert qa["metrics"]["paper_viewports"] == 2
-    assert qa["metrics"]["cad_block_inserts"] == 3
+    assert qa["metrics"]["cad_block_inserts"] >= 6  # 3 furniture + BLK_NIVEL_PLANTA + 2 BLK_NIVEL_CORTE
     assert qa_png.exists()
     # Verify rendered PNG is not blank white
     img = Image.open(qa_png)

@@ -24,9 +24,12 @@ INTERIOR_LAYERS: dict[str, dict[str, Any]] = {
     "A-ILUMINACION": {"color": 9, "rgb": (150, 150, 150), "lineweight": 9, "description": "Luminarias, spots y cielo raso"},
     "A-COTAS": {"color": 8, "rgb": (125, 125, 125), "lineweight": 9, "description": "Cadenas exteriores de acotado (parcial y total)"},
     "A-COTAS-DET": {"color": 7, "lineweight": 13, "description": "Cotas de detalle interno de carpinteria"},
-    "A-CORTES": {"color": 7, "lineweight": 18, "description": "Lineas de corte y simbolos de triangulo abierto"},
+    "A-CORTES": {"color": 7, "lineweight": 35, "linetype": "DASHDOT", "description": "Lineas de corte SENCICO (raya-punto gruesa) y flechas"},
     "A-TEXTO": {"color": 7, "lineweight": 15, "description": "Titulos, nombres de ambiente y notas"},
-    "A-EJES": {"color": 8, "rgb": (130, 130, 130), "lineweight": 9, "description": "Lineas de referencia N.P.T. y ejes"},
+    "A-EJES": {"color": 8, "rgb": (130, 130, 130), "lineweight": 13, "linetype": "CENTER", "description": "Ejes estructurales (raya-punto) y burbujas"},
+    "A-PROYECCION": {"color": 8, "rgb": (140, 140, 140), "lineweight": 15, "linetype": "DASHED", "description": "Proyecciones SENCICO (vigas, techos, ventana alta, sin techo)"},
+    "A-NIVELES": {"color": 7, "lineweight": 15, "description": "Simbolos normativos de nivel N.P.T., N.T.T., N.F.C.R., N.J."},
+    "A-ELECTRICAS": {"color": 5, "rgb": (42, 92, 168), "lineweight": 15, "description": "Salidas electricas SENCICO (alumbrado, S/2S/S3, tomacorrientes, TD)"},
     "A-HATCH": {"color": 253, "rgb": (190, 190, 190), "lineweight": 9, "description": "Sombreados suaves de piso o detalle"},
     "A-DETALLES": {"color": 7, "lineweight": 20, "description": "Marcos de lamina, subrayados y grilla de cajetin"},
     "A-MEMBRETE-MARCO": {"color": 40, "rgb": (214, 150, 48), "lineweight": 30, "description": "Marco exterior ocre/ambar del membrete"},
@@ -76,11 +79,21 @@ class AutoCADError(RuntimeError):
 
 
 def _ensure_arch_standards(doc: ezdxf.document.Drawing) -> None:
-    """Configure meter units, 3-tone architectural layers, and ARCHTICK metric dimstyles."""
+    """Configure meter units, SENCICO linetypes, 3-tone architectural layers, and ARCHTICK metric dimstyles."""
     doc.header["$INSUNITS"] = 6  # Meters
     doc.header["$LUNITS"] = 2    # Decimal
     doc.header["$LUPREC"] = 2    # 2 decimal precision
     doc.header["$LWDISPLAY"] = 1 # Show lineweights cleanly
+    doc.header["$LTSCALE"] = 0.25
+
+    # Ensure SENCICO architectural linetypes exist
+    for lt_name, pattern in (
+        ("DASHED", [0.30, 0.18, -0.12]),
+        ("CENTER", [0.60, 0.36, -0.08, 0.08, -0.08]),
+        ("DASHDOT", [0.50, 0.30, -0.08, 0.04, -0.08]),
+    ):
+        if lt_name not in doc.linetypes:
+            doc.linetypes.add(lt_name, pattern=pattern, description=f"SENCICO {lt_name}")
 
     for name, spec in INTERIOR_LAYERS.items():
         if name not in doc.layers:
@@ -95,6 +108,8 @@ def _ensure_arch_standards(doc: ezdxf.document.Drawing) -> None:
             lyr.dxf.lineweight = spec["lineweight"]
         if "rgb" in spec:
             lyr.rgb = spec["rgb"]
+        if "linetype" in spec and spec["linetype"] in doc.linetypes:
+            lyr.dxf.linetype = spec["linetype"]
 
     for style_name, attrs in (
         (ARCH_DIMSTYLE_NAME, ARCH_DIMSTYLE_ATTRIBS),

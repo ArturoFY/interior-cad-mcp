@@ -319,7 +319,204 @@ def ensure_arch_2d_blocks(doc: Any) -> list[str]:
         t.set_placement((0.0, 0.0), align=TextEntityAlignment.MIDDLE_CENTER)
         created.append("BLK_ZONA_SEGURA")
 
+    # --- SENCICO Peru Normative Level, Elevation & Electrical Blocks (v1.2.0) ---
+    # 22. BLK_NIVEL_PLANTA (classic 4-quadrant circle with 2 opposite filled quadrants, unit diameter 1.0)
+    if "BLK_NIVEL_PLANTA" not in doc.blocks:
+        b = doc.blocks.new("BLK_NIVEL_PLANTA")
+        r = 0.42
+        b.add_circle((0.0, 0.0), radius=r, dxfattribs=attr)
+        b.add_line((-0.58, 0.0), (0.58, 0.0), dxfattribs=attr)
+        b.add_line((0.0, -0.58), (0.0, 0.58), dxfattribs=attr)
+        # Fill Q1 (0..90 deg) and Q3 (180..270 deg) solid
+        for ang0, ang1 in ((0.0, math.pi / 2.0), (math.pi, 1.5 * math.pi)):
+            pts = [(0.0, 0.0)]
+            for k in range(9):
+                a = ang0 + (ang1 - ang0) * (k / 8.0)
+                pts.append((r * math.cos(a), r * math.sin(a)))
+            h = b.add_hatch(dxfattribs=attr)
+            h.set_solid_fill(color=7)
+            h.paths.add_polyline_path(pts, is_closed=True)
+        created.append("BLK_NIVEL_PLANTA")
+
+    # 23. BLK_NIVEL_CORTE (SENCICO inverted datum triangle, tip at (0,0), half solid black)
+    if "BLK_NIVEL_CORTE" not in doc.blocks:
+        b = doc.blocks.new("BLK_NIVEL_CORTE")
+        b.add_lwpolyline([(0.0, 0.0), (-0.42, 0.58), (0.42, 0.58), (0.0, 0.0)], dxfattribs=attr)
+        b.add_line((0.0, 0.0), (0.0, 0.58), dxfattribs=attr)
+        b.add_line((-0.55, 0.0), (0.55, 0.0), dxfattribs=attr)
+        h = b.add_hatch(dxfattribs=attr)
+        h.set_solid_fill(color=7)
+        h.paths.add_polyline_path([(0.0, 0.0), (0.0, 0.58), (0.42, 0.58)], is_closed=True)
+        created.append("BLK_NIVEL_CORTE")
+
+    # 24. BLK_ELEV_TAG (SENCICO elevation oval marker)
+    if "BLK_ELEV_TAG" not in doc.blocks:
+        b = doc.blocks.new("BLK_ELEV_TAG")
+        b.add_lwpolyline(_ellipse_pts(0.0, 0.0, 0.55, 0.30, 24), dxfattribs=attr)
+        created.append("BLK_ELEV_TAG")
+
+    # 25. BLK_ALUMBRADO_TECHO (SENCICO ceiling light outlet OCT 100x40)
+    if "BLK_ALUMBRADO_TECHO" not in doc.blocks:
+        b = doc.blocks.new("BLK_ALUMBRADO_TECHO")
+        b.add_circle((0.0, 0.0), radius=0.32, dxfattribs=attr)
+        for ang in (0.0, math.pi / 2.0, math.pi, 1.5 * math.pi):
+            b.add_line((0.32 * math.cos(ang), 0.32 * math.sin(ang)), (0.56 * math.cos(ang), 0.56 * math.sin(ang)), dxfattribs=attr)
+        created.append("BLK_ALUMBRADO_TECHO")
+
+    # 26. BLK_BRAQUETE (SENCICO wall light sconce h=2.10 m)
+    if "BLK_BRAQUETE" not in doc.blocks:
+        b = doc.blocks.new("BLK_BRAQUETE")
+        b.add_line((-0.45, -0.45), (0.45, -0.45), dxfattribs=attr)
+        b.add_line((0.0, -0.45), (0.0, -0.10), dxfattribs=attr)
+        b.add_circle((0.0, 0.16), radius=0.26, dxfattribs=attr)
+        b.add_line((-0.40, 0.16), (0.40, 0.16), dxfattribs=attr)
+        b.add_line((0.0, -0.10), (0.0, 0.52), dxfattribs=attr)
+        created.append("BLK_BRAQUETE")
+
+    # 27. BLK_TOMACORRIENTE (SENCICO grounded duplex power outlet h=0.30/1.10 m)
+    if "BLK_TOMACORRIENTE" not in doc.blocks:
+        b = doc.blocks.new("BLK_TOMACORRIENTE")
+        b.add_circle((0.0, 0.0), radius=0.32, dxfattribs=attr)
+        b.add_line((-0.14, 0.10), (-0.14, 0.54), dxfattribs=attr)
+        b.add_line((0.14, 0.10), (0.14, 0.54), dxfattribs=attr)
+        b.add_line((0.0, -0.32), (0.0, -0.54), dxfattribs=attr)
+        b.add_line((-0.18, -0.54), (0.18, -0.54), dxfattribs=attr)
+        created.append("BLK_TOMACORRIENTE")
+
+    # 28. BLK_TABLERO_TD (SENCICO electrical distribution panel h=1.80 m B.S.)
+    if "BLK_TABLERO_TD" not in doc.blocks:
+        b = doc.blocks.new("BLK_TABLERO_TD")
+        b.add_lwpolyline(_rect(-0.55, -0.26, 0.55, 0.26), dxfattribs=attr)
+        b.add_line((-0.55, -0.26), (0.55, 0.26), dxfattribs=attr)
+        h = b.add_hatch(dxfattribs=attr)
+        h.set_solid_fill(color=7)
+        h.paths.add_polyline_path([(-0.55, -0.26), (0.55, -0.26), (0.55, 0.26)], is_closed=True)
+        created.append("BLK_TABLERO_TD")
+
     return created
+
+
+def place_level_marker_plan(
+    msp: Any,
+    x: float,
+    y: float,
+    level_text: str = "N.P.T. +0.00",
+    scale: float = 0.13,
+    layer: str = "A-NIVELES",
+) -> None:
+    """Place a SENCICO plan level symbol (`BLK_NIVEL_PLANTA`) + right-side `N.P.T.` label."""
+    msp.add_blockref(
+        "BLK_NIVEL_PLANTA",
+        insert=(x, y),
+        dxfattribs={"layer": layer, "xscale": scale, "yscale": scale, "zscale": 1.0},
+    )
+    t = msp.add_text(level_text.upper(), height=round(scale * 0.44, 3), dxfattribs={"layer": layer})
+    t.set_placement((x + scale * 0.78, y), align=TextEntityAlignment.MIDDLE_LEFT)
+
+
+def place_level_marker_section(
+    msp: Any,
+    x: float,
+    y: float,
+    level_text: str = "N.P.T. +0.00",
+    scale: float = 0.15,
+    align_left: bool = False,
+    layer: str = "A-NIVELES",
+) -> None:
+    """Place a SENCICO section/elevation datum triangle (`BLK_NIVEL_CORTE`) + extended horizontal line + label."""
+    msp.add_blockref(
+        "BLK_NIVEL_CORTE",
+        insert=(x, y),
+        dxfattribs={"layer": layer, "xscale": scale, "yscale": scale, "zscale": 1.0},
+    )
+    ext_dir = -1.0 if align_left else 1.0
+    line_end = x + ext_dir * (scale * 4.8)
+    msp.add_line((x, y), (line_end, y), dxfattribs={"layer": layer})
+    txt_h = round(scale * 0.42, 3)
+    t = msp.add_text(level_text.upper(), height=txt_h, dxfattribs={"layer": layer})
+    t.set_placement(
+        (x + ext_dir * (scale * 0.65), y + scale * 0.18),
+        align=TextEntityAlignment.BOTTOM_RIGHT if align_left else TextEntityAlignment.BOTTOM_LEFT,
+    )
+
+
+def place_axis_bubble(
+    msp: Any,
+    x: float,
+    y: float,
+    label: str = "1",
+    radius: float = 0.13,
+    layer: str = "A-EJES",
+) -> None:
+    """Draw a SENCICO structural axis circle bubble (`1, 2, 3...` or `A, B, C...`)."""
+    msp.add_circle((x, y), radius=radius, dxfattribs={"layer": layer})
+    t = msp.add_text(str(label).upper()[:3], height=round(radius * 0.95, 3), dxfattribs={"layer": "A-TEXTO"})
+    t.set_placement((x, y), align=TextEntityAlignment.MIDDLE_CENTER)
+
+
+def draw_cuadro_de_acabados(
+    space: Any,
+    x0: float,
+    y0: float,
+    width: float,
+    finishes: list[dict[str, str]] | None = None,
+) -> float:
+    """Draw a SENCICO Paper Space `CUADRO DE ACABADOS` table (in mm). Returns total height drawn."""
+    rows_data = finishes or [
+        {
+            "ambiente": "AMBIENTE PRINCIPAL",
+            "pisos": "Porcelanato / Laminado AC4",
+            "zocalos": "Madera / MDF h=0.10m",
+            "muros": "Tarrajeo + Latex Satinado",
+            "cielo_raso": "Drywall + Pintura Mate",
+            "carpinteria": "Melamina 18mm",
+        }
+    ]
+    row_h = 5.2
+    header_h = 6.0
+    title_h = 6.0
+    total_h = title_h + header_h + row_h * len(rows_data)
+    y_top = y0 + total_h
+
+    # Outer box & title bar
+    space.add_lwpolyline([(x0, y0), (x0 + width, y0), (x0 + width, y_top), (x0, y_top), (x0, y0)], dxfattribs={"layer": "A-DETALLES"})
+    space.add_line((x0, y_top - title_h), (x0 + width, y_top - title_h), dxfattribs={"layer": "A-DETALLES"})
+    t_title = space.add_text("CUADRO DE ACABADOS (SENCICO / RNE)", height=2.6, dxfattribs={"layer": "A-TEXTO"})
+    t_title.set_placement((x0 + width / 2.0, y_top - title_h / 2.0), align=TextEntityAlignment.MIDDLE_CENTER)
+
+    cols = [
+        ("AMBIENTE", 0.17),
+        ("PISOS", 0.17),
+        ("ZOCALOS", 0.15),
+        ("MUROS", 0.18),
+        ("CIELO RASO", 0.17),
+        ("CARPINTERIA", 0.16),
+    ]
+    y_hdr_bot = y_top - title_h - header_h
+    space.add_line((x0, y_hdr_bot), (x0 + width, y_hdr_bot), dxfattribs={"layer": "A-DETALLES"})
+
+    cx = x0
+    col_bounds: list[tuple[float, float, str]] = []
+    for title_c, frac in cols:
+        cw = width * frac
+        col_bounds.append((cx, cx + cw, title_c.lower().replace(" ", "_")))
+        if cx > x0 + 0.1:
+            space.add_line((cx, y0), (cx, y_top - title_h), dxfattribs={"layer": "A-DETALLES"})
+        th = space.add_text(title_c, height=1.9, dxfattribs={"layer": "A-TEXTO"})
+        th.set_placement((cx + cw / 2.0, y_hdr_bot + header_h / 2.0), align=TextEntityAlignment.MIDDLE_CENTER)
+        cx += cw
+
+    for idx, r in enumerate(rows_data):
+        ry_top = y_hdr_bot - idx * row_h
+        ry_bot = ry_top - row_h
+        if idx > 0:
+            space.add_line((x0, ry_top), (x0 + width, ry_top), dxfattribs={"layer": "A-COTAS"})
+        for c0, c1, key in col_bounds:
+            val = str(r.get(key) or "-").strip()[:26]
+            tv = space.add_text(val, height=1.65, dxfattribs={"layer": "A-TEXTO"})
+            tv.set_placement((c0 + 1.4, (ry_top + ry_bot) / 2.0), align=TextEntityAlignment.MIDDLE_LEFT)
+
+    return total_h
 
 
 def place_furniture_2d_block(

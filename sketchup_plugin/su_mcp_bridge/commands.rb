@@ -20,6 +20,7 @@ module InteriorCadMcp
       extract_2d_plan
       extract_2d_elevation
       extract_2d_section
+      export_section_parallel_2d
       compute_takeoff_boq
       audit_ergonomics_collisions
       extract_web_mesh

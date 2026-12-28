@@ -450,8 +450,18 @@ def su_extract_2d_view(
     depth_slice_m: float | None = None,
     label: str | None = None,
     exclude_tags: list[str] | None = None,
+    section_plane_name: str | None = None,
+    flip: bool = False,
+    export_native_dwg_path: str | None = None,
 ) -> str:
-    """Extract clean flat 2D architectural geometry from SketchUp 2025. `view_type`: `plan`, `elevation`, or `section`."""
+    """Extract clean flat 2D architectural geometry from SketchUp 2025.
+
+    `view_type`:
+      - `plan`: flat 2D floorplan (walls, openings, furniture).
+      - `elevation`: interior wall elevation (`north`/`south`/`east`/`west`).
+      - `section`: standard architectural section cut.
+      - `section_plane` (v1.2.0): exact analytical slice + orthogonal parallel projection from a native SketchUp `SectionPlane` (with optional `export_native_dwg_path` for SketchUp Pro native 2D Graphic DWG/DXF export).
+    """
     vt = view_type.strip().lower()
     params: dict[str, Any] = {}
     if exclude_tags is not None:
@@ -472,7 +482,22 @@ def su_extract_2d_view(
         if label:
             params["label"] = label
         return _as_json(su.call("extract_2d_section", params))
-    raise ValueError(f"Unknown view_type '{view_type}'. Use: plan, elevation, section.")
+    if vt in ("section_plane", "parallel_section", "corte_paralelo"):
+        if section_plane_name:
+            params["section_plane_name"] = section_plane_name
+        params["orientation"] = orientation
+        if cut_coord_m is not None:
+            params["coord_m"] = cut_coord_m
+        if flip:
+            params["flip"] = True
+        if depth_slice_m is not None:
+            params["depth_limit_m"] = depth_slice_m
+        if label:
+            params["label"] = label
+        if export_native_dwg_path:
+            params["export_native_dwg_path"] = str(Path(export_native_dwg_path).expanduser().resolve())
+        return _as_json(su.call("export_section_parallel_2d", params))
+    raise ValueError(f"Unknown view_type '{view_type}'. Use: plan, elevation, section, section_plane.")
 
 
 @mcp.tool()
@@ -983,6 +1008,12 @@ def acad_build_master_project_dwg(
     designer: str = "",
     drafter: str = "",
     floor_finish_note: str = "Piso laminado / porcelanato",
+    npt_level: str = "+0.00",
+    include_structural_axes: bool = True,
+    finishes_schedule: list[dict[str, str]] | None = None,
+    use_sketchup_section_planes: bool = False,
+    section_plane_names: list[str] | None = None,
+    output_dir_override: str | None = None,
     include_title_block: bool = True,
     include_furniture_labels: bool = False,
     use_clean_2d_blocks: bool = True,
@@ -991,14 +1022,12 @@ def acad_build_master_project_dwg(
     open_in_autocad: bool = True,
     export_pdf: bool = True,
 ) -> str:
-    """Build ONE studio-grade architectural .dwg containing Model Space + 1 to 4 Paper Space Layout sheets (v0.7.0).
+    """Build ONE SENCICO studio-grade architectural .dwg containing Model Space + 1 to 4 Paper Space Layout sheets (v1.2.0).
 
-    Primary Layout (`A-01_LAMINA`): Planta Amoblada + Cortes A-A'/B-B' (+ optional Elevaciones).
-    Optional `extra_sheets` (all added as Layout tabs inside the SAME single `.dwg`!):
-      - `"ceiling"` / `"A-02"`: `A-02_CIELO_RASO` — Reflected Ceiling Plan (drywall drop, LED cove, spots, N.F.C.R.) + Detail Sections C-C' / D-D'.
-      - `"carpentry"` / `"A-03"`: `A-03_CARPINTERIA` — Interior cabinetry elevations with `ARCH_DETALLE` dims + Paper Space `CUADRO DE VANOS`.
-      - `"safety"` / `"S-01"`: `S-01_SEGURIDAD` — INDECI Peru Safety & Evacuation plan (extinguisher, emergency light, exit, route, safe zone) + Legend.
-    Also runs automated Visual QA (`run_visual_qa=True`) across EVERY generated Layout tab!
+    Primary Layout (`A-01_LAMINA`): Planta Amoblada (with SENCICO N.P.T. marker, P-1/V-1 tags, structural axes 1-2/A-B, solid black poché) + Cortes A-A'/B-B' (with N.P.T./N.T.T. datum triangles) + optional Cuadro de Acabados.
+    Set `use_sketchup_section_planes=True` (optionally passing `section_plane_names`) to extract true analytical cut contours + parallel-projected background geometry directly from SketchUp 2025 `SectionPlane` objects!
+    Set `output_dir_override` to save `.dwg`, `.dxf`, `.pdf`, and QA PNGs directly inside an existing project folder.
+    Optional `extra_sheets`: `"ceiling"` (`A-02`), `"carpentry"` (`A-03`), `"safety"` (`S-01`).
     """
     plan_data = su.call("extract_2d_plan", {})
 
@@ -1013,16 +1042,34 @@ def acad_build_master_project_dwg(
     elev_specs = [] if elevations is None else elevations
 
     extracted_sections: list[dict[str, Any]] = []
-    for sp in sec_specs:
-        sec_params: dict[str, Any] = {
-            "orientation": sp.get("orientation", "horizontal"),
-            "label": sp.get("label", "A-A'"),
-        }
-        if sp.get("look_direction"):
-            sec_params["look_direction"] = sp["look_direction"]
-        if sp.get("cut_coord_m") is not None:
-            sec_params["cut_coord_m"] = sp["cut_coord_m"]
-        extracted_sections.append(su.call("extract_2d_section", sec_params))
+    if use_sketchup_section_planes:
+        if section_plane_names:
+            for sp_name in section_plane_names:
+                extracted_sections.append(su.call("export_section_parallel_2d", {"section_plane_name": sp_name}))
+        else:
+            for sp in sec_specs:
+                sp_params: dict[str, Any] = {
+                    "orientation": sp.get("orientation", "horizontal"),
+                    "label": sp.get("label", "A-A'"),
+                }
+                if sp.get("section_plane_name"):
+                    sp_params["section_plane_name"] = sp["section_plane_name"]
+                if sp.get("cut_coord_m") is not None:
+                    sp_params["coord_m"] = sp["cut_coord_m"]
+                if sp.get("flip"):
+                    sp_params["flip"] = True
+                extracted_sections.append(su.call("export_section_parallel_2d", sp_params))
+    else:
+        for sp in sec_specs:
+            sec_params: dict[str, Any] = {
+                "orientation": sp.get("orientation", "horizontal"),
+                "label": sp.get("label", "A-A'"),
+            }
+            if sp.get("look_direction"):
+                sec_params["look_direction"] = sp["look_direction"]
+            if sp.get("cut_coord_m") is not None:
+                sec_params["cut_coord_m"] = sp["cut_coord_m"]
+            extracted_sections.append(su.call("extract_2d_section", sec_params))
 
     extracted_elevations: list[dict[str, Any]] = []
     for ep in elev_specs:
@@ -1036,10 +1083,20 @@ def acad_build_master_project_dwg(
 
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     base_slug = _slug(dwg_filename[:-4] if dwg_filename and dwg_filename.lower().endswith(".dwg") else (dwg_filename or project_name))
-    dxf_path = settings.output_dir / "dxf" / f"{base_slug}_master_{stamp}.dxf"
-    dwg_path = settings.output_dir / "dwg" / f"{base_slug}.dwg"
-    pdf_path = (settings.output_dir / "pdf" / f"{base_slug}_{_slug(sheet_code)}.pdf") if export_pdf else None
-    qa_dir = settings.output_dir / "qa"
+    if output_dir_override and output_dir_override.strip():
+        out_root = Path(output_dir_override).expanduser().resolve()
+        out_root.mkdir(parents=True, exist_ok=True)
+        dxf_path = out_root / f"{base_slug}_master_{stamp}.dxf"
+        dwg_path = out_root / f"{base_slug}.dwg"
+        pdf_dir = out_root
+        qa_dir = out_root / "qa"
+    else:
+        dxf_path = settings.output_dir / "dxf" / f"{base_slug}_master_{stamp}.dxf"
+        dwg_path = settings.output_dir / "dwg" / f"{base_slug}.dwg"
+        pdf_dir = settings.output_dir / "pdf"
+        qa_dir = settings.output_dir / "qa"
+
+    pdf_path = (pdf_dir / f"{base_slug}_{_slug(sheet_code)}.pdf") if export_pdf else None
     qa_png_path = (qa_dir / f"{base_slug}_{_slug(sheet_code)}_qa_{stamp}.png") if run_visual_qa else None
 
     eff_template = (
@@ -1071,6 +1128,9 @@ def acad_build_master_project_dwg(
         extra_sheets=extra_sheets,
         ceiling_spec=ceiling_spec,
         safety_spec=safety_spec,
+        npt_level=npt_level,
+        include_structural_axes=include_structural_axes,
+        finishes_schedule=finishes_schedule,
     )
 
     out: dict[str, Any] = {"master_sheet": build_res}
@@ -1097,9 +1157,7 @@ def acad_build_master_project_dwg(
             for ex in build_res.get("extra_sheets") or []:
                 ex_lname = ex["layout_name"]
                 ex_code = _slug(ex.get("sheet_code", ex_lname))
-                extra_pdf_layouts.append(
-                    (ex_lname, settings.output_dir / "pdf" / f"{base_slug}_{ex_code}.pdf")
-                )
+                extra_pdf_layouts.append((ex_lname, pdf_dir / f"{base_slug}_{ex_code}.pdf"))
         try:
             out["autocad_live"] = acad.open_master_into_autocad_dwg(
                 dxf_path=dxf_path,

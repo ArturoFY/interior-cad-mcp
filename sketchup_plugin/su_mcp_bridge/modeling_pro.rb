@@ -575,5 +575,273 @@ module InteriorCadMcp
         cameras: cameras
       }
     end
+
+    def cmd_export_section_parallel_2d(params)
+      sp_name = (params['section_plane_name'] || params['name'] || '').to_s.strip
+      planes = model.active_entities.grep(Sketchup::SectionPlane)
+      sp = nil
+      unless sp_name.empty?
+        sp = planes.find { |s| (s.respond_to?(:name) && s.name.casecmp?(sp_name)) || (s.respond_to?(:symbol) && s.symbol.casecmp?(sp_name)) || s.persistent_id.to_s == sp_name }
+      end
+      sp ||= planes.find(&:active?)
+
+      # Determine cutting plane (nx, ny, nz, d_m) in meters: n·p + d_m >= 0 is the KEPT visible side
+      if sp
+        pl = sp.get_plane
+        nx = pl[0].to_f
+        ny = pl[1].to_f
+        nz = pl[2].to_f
+        nlen = Math.sqrt(nx * nx + ny * ny + nz * nz)
+        nlen = 1.0 if nlen < 1e-9
+        nx /= nlen
+        ny /= nlen
+        nz /= nlen
+        d_m = pl[3].to_f.to_m.to_f
+        label = (params['label'] || (sp.respond_to?(:symbol) && !sp.symbol.to_s.empty? ? "#{sp.symbol}-#{sp.symbol}'" : nil) || (sp.respond_to?(:name) && !sp.name.to_s.empty? ? sp.name : "A-A'")).to_s
+      else
+        orient = (params['orientation'] || 'horizontal').to_s.downcase
+        coord_m = (params['coord_m'] || 1.5).to_f
+        flip = !!params['flip']
+        sign = flip ? -1.0 : 1.0
+        case orient
+        when 'plan', 'z'
+          nx, ny, nz = 0.0, 0.0, -sign
+          d_m = -(nz * coord_m)
+        when 'vertical_x', 'vertical', 'x'
+          nx, ny, nz = sign, 0.0, 0.0
+          d_m = -(nx * coord_m)
+        else
+          nx, ny, nz = 0.0, sign, 0.0
+          d_m = -(ny * coord_m)
+        end
+        label = (params['label'] || (orient.start_with?('v') || orient == 'x' ? "B-B'" : "A-A'")).to_s
+      end
+
+      # Build right-handed orthonormal 2D basis (u_axis, v_axis) looking along +n (into the kept side)
+      is_plan = nz.abs > 0.9
+      if is_plan
+        ux, uy, uz = 1.0, 0.0, 0.0
+        vx, vy, vz = 0.0, 1.0, 0.0
+        orientation_out = 'plan'
+        look_dir = nz < 0 ? 'down' : 'up'
+        cut_coord_m = (-d_m / nz).round(3)
+      else
+        # right = n x Z = (ny, -nx, 0) normalized
+        rlen = Math.sqrt(nx * nx + ny * ny)
+        rlen = 1.0 if rlen < 1e-9
+        ux = ny / rlen
+        uy = -nx / rlen
+        uz = 0.0
+        vx, vy, vz = 0.0, 0.0, 1.0
+        if ny.abs >= nx.abs
+          orientation_out = 'horizontal'
+          look_dir = ny >= 0 ? 'north' : 'south'
+          cut_coord_m = (-d_m / ny).round(3)
+        else
+          orientation_out = 'vertical'
+          look_dir = nx >= 0 ? 'east' : 'west'
+          cut_coord_m = (-d_m / nx).round(3)
+        end
+      end
+
+      proj_uv = lambda do |px, py, pz|
+        [px * ux + py * uy + pz * uz, px * vx + py * vy + pz * vz]
+      end
+      signed_d = lambda do |px, py, pz|
+        nx * px + ny * py + nz * pz + d_m
+      end
+
+      exclude_tags = (params['exclude_tags'] || %w[05_ARQ_COTAS]).map(&:upcase)
+      depth_limit = params['depth_limit_m'] ? params['depth_limit_m'].to_f : 12.0
+      max_bg_segs = (params['max_background_segments'] || 6000).to_i
+
+      cut_segments = []
+      bg_segments = []
+      seen_cut = {}
+      seen_bg = {}
+      min_u = Float::INFINITY
+      max_u = -Float::INFINITY
+      min_v = Float::INFINITY
+      max_v = -Float::INFINITY
+
+      record_bounds = lambda do |u0, v0, u1, v1|
+        min_u = u0 if u0 < min_u
+        min_u = u1 if u1 < min_u
+        max_u = u0 if u0 > max_u
+        max_u = u1 if u1 > max_u
+        min_v = v0 if v0 < min_v
+        min_v = v1 if v1 < min_v
+        max_v = v0 if v0 > max_v
+        max_v = v1 if v1 > max_v
+      end
+
+      cad_layer_for = lambda do |tag_name, ent_name|
+        up = "#{tag_name} #{ent_name}".upcase
+        if up.include?('MURO') || up.include?('PISO') || up.include?('TECHO') || up.include?('LOSA')
+          'A-MUROS'
+        elsif up.include?('VANO') || up.include?('PUERTA') || up.include?('VENTANA')
+          'A-PUERTAS-VENTANAS'
+        elsif up.include?('CARPINT') || up.include?('LIBRERO') || up.include?('CLOSET') || up.include?('TV') || up.include?('LISTON')
+          'A-CARPINTERIA'
+        elsif up.include?('ILUM') || up.include?('LAMPARA')
+          'A-ILUMINACION'
+        else
+          'A-MOBILIARIO'
+        end
+      end
+
+      walk_geom = lambda do |ents, parent_tr, parent_tag, parent_name, depth|
+        return if depth > 6
+
+        ents.each do |e|
+          next if e.respond_to?(:hidden?) && e.hidden?
+
+          lyr = e.respond_to?(:layer) && e.layer ? e.layer.name.to_s : parent_tag
+          next if e.respond_to?(:layer) && e.layer && !e.layer.visible?
+          next if exclude_tags.include?(lyr.upcase)
+
+          if e.is_a?(Sketchup::Group) || e.is_a?(Sketchup::ComponentInstance)
+            sub_tr = parent_tr * e.transformation
+            sub_name = e.name.to_s.empty? ? parent_name : e.name.to_s
+            sub_ents = e.respond_to?(:entities) ? e.entities : e.definition.entities
+            walk_geom.call(sub_ents, sub_tr, lyr, sub_name, depth + 1)
+          elsif e.is_a?(Sketchup::Face)
+            # Intersect face triangles with the exact SectionPlane -> razor-sharp cut contours
+            pm = e.mesh(0)
+            pts_m = pm.points.map do |pt|
+              wp = pt.transform(parent_tr)
+              [wp.x.to_m.to_f, wp.y.to_m.to_f, wp.z.to_m.to_f]
+            end
+            pm.polygons.each do |poly|
+              next unless poly.length >= 3
+
+              tri = [pts_m[poly[0].abs - 1], pts_m[poly[1].abs - 1], pts_m[poly[2].abs - 1]]
+              dists = tri.map { |p| signed_d.call(p[0], p[1], p[2]) }
+              next if dists.all? { |d| d > 1e-4 } || dists.all? { |d| d < -1e-4 }
+
+              hits = []
+              [[0, 1], [1, 2], [2, 0]].each do |i, j|
+                di = dists[i]
+                dj = dists[j]
+                if di.abs <= 1e-4
+                  hits << tri[i]
+                elsif (di < 0.0 && dj > 0.0) || (di > 0.0 && dj < 0.0)
+                  t = di / (di - dj)
+                  pi = tri[i]
+                  pj = tri[j]
+                  hits << [pi[0] + t * (pj[0] - pi[0]), pi[1] + t * (pj[1] - pi[1]), pi[2] + t * (pj[2] - pi[2])]
+                end
+              end
+              next if hits.length < 2
+
+              u0, v0 = proj_uv.call(hits[0][0], hits[0][1], hits[0][2])
+              u1, v1 = proj_uv.call(hits[1][0], hits[1][1], hits[1][2])
+              next if Math.hypot(u1 - u0, v1 - v0) < 0.008
+
+              r0 = [u0.round(3), v0.round(3)]
+              r1 = [u1.round(3), v1.round(3)]
+              key = r0[0] < r1[0] || (r0[0] == r1[0] && r0[1] <= r1[1]) ? [r0, r1] : [r1, r0]
+              next if seen_cut[key]
+
+              seen_cut[key] = true
+              cut_segments << [r0[0], r0[1], r1[0], r1[1]]
+              record_bounds.call(r0[0], r0[1], r1[0], r1[1])
+            end
+          elsif e.is_a?(Sketchup::Edge) && bg_segments.length < max_bg_segs
+            next if e.soft? || e.smooth?
+
+            p0 = e.start.position.transform(parent_tr)
+            p1 = e.end.position.transform(parent_tr)
+            a = [p0.x.to_m.to_f, p0.y.to_m.to_f, p0.z.to_m.to_f]
+            b = [p1.x.to_m.to_f, p1.y.to_m.to_f, p1.z.to_m.to_f]
+            da = signed_d.call(a[0], a[1], a[2])
+            db = signed_d.call(b[0], b[1], b[2])
+            next if da < -0.005 && db < -0.005
+            next if da > depth_limit && db > depth_limit
+
+            # Clip edge against cutting plane (da >= 0)
+            if da < 0.0 && db >= 0.0
+              t = da / (da - db)
+              a = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), a[2] + t * (b[2] - a[2])]
+            elsif db < 0.0 && da >= 0.0
+              t = da / (da - db)
+              b = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), a[2] + t * (b[2] - a[2])]
+            end
+
+            u0, v0 = proj_uv.call(a[0], a[1], a[2])
+            u1, v1 = proj_uv.call(b[0], b[1], b[2])
+            next if Math.hypot(u1 - u0, v1 - v0) < 0.01
+
+            r0 = [u0.round(3), v0.round(3)]
+            r1 = [u1.round(3), v1.round(3)]
+            key = r0[0] < r1[0] || (r0[0] == r1[0] && r0[1] <= r1[1]) ? [r0, r1] : [r1, r0]
+            next if seen_bg[key]
+
+            seen_bg[key] = true
+            bg_segments << [r0[0], r0[1], r1[0], r1[1], cad_layer_for.call(lyr, parent_name)]
+            record_bounds.call(r0[0], r0[1], r1[0], r1[1])
+          end
+        end
+      end
+
+      walk_geom.call(model.active_entities, Geom::Transformation.new, 'Untagged', 'Model', 0)
+
+      # Optional Native SketchUp Parallel-Projection 2D Graphic DWG/DXF export
+      native_export = nil
+      out_dwg = (params['export_native_dwg_path'] || '').to_s.strip
+      unless out_dwg.empty?
+        view = model.active_view
+        prev_cam = view.camera.clone
+        prev_active_sp = planes.find(&:active?)
+        prev_cuts = model.rendering_options['DisplaySectionCuts']
+        prev_planes = model.rendering_options['DisplaySectionPlanes']
+        begin
+          FileUtils.mkdir_p(File.dirname(out_dwg))
+          sp.activate if sp
+          model.rendering_options['DisplaySectionCuts'] = true
+          model.rendering_options['DisplaySectionPlanes'] = false
+
+          bb = model.bounds
+          ctr = bb.center
+          dist = [bb.diagonal, 4.0.m].max
+          eye = Geom::Point3d.new(ctr.x - nx * dist, ctr.y - ny * dist, ctr.z - nz * dist)
+          up_vec = is_plan ? Geom::Vector3d.new(0, 1, 0) : Geom::Vector3d.new(0, 0, 1)
+          cam = Sketchup::Camera.new(eye, ctr, up_vec, false)
+          view.camera = cam
+          view.zoom_extents
+          ok = model.export(out_dwg, false)
+          native_export = { exported: !!ok, path: out_dwg, parallel_projection: true }
+        ensure
+          view.camera = prev_cam
+          prev_active_sp.activate if prev_active_sp && prev_active_sp.valid?
+          model.rendering_options['DisplaySectionCuts'] = prev_cuts
+          model.rendering_options['DisplaySectionPlanes'] = prev_planes
+        end
+      end
+
+      if min_u.infinite?
+        min_u, max_u, min_v, max_v = 0.0, 4.0, 0.0, 2.6
+      end
+
+      {
+        label: label,
+        section_plane_name: sp && sp.respond_to?(:name) ? sp.name : nil,
+        orientation: orientation_out,
+        look_direction: look_dir,
+        cut_coord_m: cut_coord_m,
+        plane_normal: [nx.round(4), ny.round(4), nz.round(4)],
+        cut_segments_count: cut_segments.length,
+        background_segments_count: bg_segments.length,
+        cut_segments_2d: cut_segments,
+        background_segments_2d: bg_segments,
+        overall_bounds_2d: {
+          min_u: min_u.round(3),
+          max_u: max_u.round(3),
+          min_v: min_v.round(3),
+          max_v: max_v.round(3)
+        },
+        native_parallel_export: native_export
+      }
+    end
   end
 end

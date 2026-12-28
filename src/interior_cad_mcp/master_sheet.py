@@ -32,9 +32,13 @@ from .autocad_client import (
 )
 from .cad_blocks import (
     classify_furniture_block,
+    draw_cuadro_de_acabados,
     ensure_arch_2d_blocks,
     load_or_create_dxf_document,
+    place_axis_bubble,
     place_furniture_2d_block,
+    place_level_marker_plan,
+    place_level_marker_section,
 )
 
 STANDARD_SCALES = [10, 20, 25, 40, 50, 75, 100, 125, 150, 200, 250]
@@ -213,7 +217,7 @@ def _draw_minimalist_section_line(
         msp.add_line((x0, cut_c), (x1, cut_c), dxfattribs={"layer": "A-CORTES"})
         sign = 1.0 if look_dir == "north" else -1.0
         for tx, txt in ((x0 - 0.12, lbl_start), (x1 + 0.12, lbl_end)):
-            # Open triangle pointing toward viewing side (north = up, south = down)
+            # SENCICO solid black triangle pointing toward viewing side (north = up, south = down)
             base_y = cut_c + 0.05 * sign
             tri = [
                 (tx - tri_w / 2.0, base_y),
@@ -222,6 +226,7 @@ def _draw_minimalist_section_line(
                 (tx - tri_w / 2.0, base_y),
             ]
             msp.add_lwpolyline(tri, dxfattribs={"layer": "A-CORTES"})
+            _add_solid_poche(msp, tri)
             t = msp.add_text(txt, height=0.14, dxfattribs={"layer": "A-TEXTO"})
             t.set_placement((tx, cut_c - 0.13 * sign), align=TextEntityAlignment.MIDDLE_CENTER)
     else:
@@ -230,7 +235,7 @@ def _draw_minimalist_section_line(
         msp.add_line((cut_c, y0), (cut_c, y1), dxfattribs={"layer": "A-CORTES"})
         sign = 1.0 if look_dir == "east" else -1.0
         for ty, txt in ((y1 + 0.12, lbl_start), (y0 - 0.12, lbl_end)):
-            # Open triangle pointing toward viewing side (east = right, west = left)
+            # SENCICO solid black triangle pointing toward viewing side (east = right, west = left)
             base_x = cut_c + 0.06 * sign
             tri = [
                 (base_x, ty - tri_w / 2.0),
@@ -239,6 +244,7 @@ def _draw_minimalist_section_line(
                 (base_x, ty - tri_w / 2.0),
             ]
             msp.add_lwpolyline(tri, dxfattribs={"layer": "A-CORTES"})
+            _add_solid_poche(msp, tri)
             t = msp.add_text(txt, height=0.14, dxfattribs={"layer": "A-TEXTO"})
             t.set_placement((cut_c - 0.14 * sign, ty), align=TextEntityAlignment.MIDDLE_CENTER)
 
@@ -252,8 +258,10 @@ def _draw_plan_in_modelspace(
     include_wall_poche: bool = True,
     include_furniture_labels: bool = False,
     use_clean_2d_blocks: bool = True,
+    npt_level: str = "+0.00",
+    include_structural_axes: bool = True,
 ) -> dict[str, Any]:
-    """Draw the studio-grade flat 2D floorplan with SOLID black walls, clean 2D blocks / soft gray furniture, and 2-tier dims."""
+    """Draw the SENCICO studio-grade flat 2D floorplan with SOLID black walls, N.P.T., vano tags, axes, and 2-tier dims."""
     walls = plan_data.get("walls") or []
     furniture = plan_data.get("furniture") or []
     overall = plan_data.get("overall_bounds_2d") or {
@@ -276,6 +284,8 @@ def _draw_plan_in_modelspace(
     openings_drawn = 0
     detail_segments = 0
     blocks_inserted = 0
+    door_idx = 0
+    window_idx = 0
 
     for w in walls:
         x1, y1, x2, y2 = w.get("x1"), w.get("y1"), w.get("x2"), w.get("y2")
@@ -337,14 +347,22 @@ def _draw_plan_in_modelspace(
 
                 o_kind = op.get("kind", "door")
                 o_width = max(0.05, o_end - o_start)
+                o_mid = (o_start + o_end) / 2.0
                 if o_kind == "window":
+                    window_idx += 1
                     w_poly = _wall_rect_poly(x1, y1, ux, uy, nx, ny, o_start, o_end, half_t)
                     msp.add_lwpolyline(w_poly, dxfattribs={"layer": "A-PUERTAS-VENTANAS"})
                     for off in (-half_t * 0.22, half_t * 0.22):
                         p_a = (x1 + ux * o_start + nx * off, y1 + uy * o_start + ny * off)
                         p_b = (x1 + ux * o_end + nx * off, y1 + uy * o_end + ny * off)
                         msp.add_line(p_a, p_b, dxfattribs={"layer": "A-PUERTAS-VENTANAS"})
+                    lbl_code = str(op.get("code") or f"V-{window_idx}")
+                    tx = x1 + ux * o_mid - nx * (half_t + 0.14)
+                    ty = y1 + uy * o_mid - ny * (half_t + 0.14)
+                    t_op = msp.add_text(lbl_code, height=0.06, dxfattribs={"layer": "A-TEXTO"})
+                    t_op.set_placement((tx, ty), align=TextEntityAlignment.MIDDLE_CENTER)
                 else:
+                    door_idx += 1
                     hinge = (x1 + ux * o_start + nx * half_t, y1 + uy * o_start + ny * half_t)
                     leaf_tip = (hinge[0] + nx * o_width, hinge[1] + ny * o_width)
                     msp.add_line(hinge, leaf_tip, dxfattribs={"layer": "A-PUERTAS-VENTANAS"})
@@ -356,6 +374,11 @@ def _draw_plan_in_modelspace(
                         end_angle=start_ang + 90.0,
                         dxfattribs={"layer": "A-PUERTAS-VENTANAS"},
                     )
+                    lbl_code = str(op.get("code") or f"P-{door_idx}")
+                    tx = hinge[0] + (ux * 0.35 + nx * 0.42) * o_width
+                    ty = hinge[1] + (uy * 0.35 + ny * 0.42) * o_width
+                    t_op = msp.add_text(lbl_code, height=0.06, dxfattribs={"layer": "A-TEXTO"})
+                    t_op.set_placement((tx, ty), align=TextEntityAlignment.MIDDLE_CENTER)
                 openings_drawn += 1
                 cursor = max(cursor, o_end)
 
@@ -449,22 +472,25 @@ def _draw_plan_in_modelspace(
                     t = msp.add_text(short_name, height=txt_h, dxfattribs={"layer": "A-TEXTO"})
                     t.set_placement((cx, cy), align=TextEntityAlignment.MIDDLE_CENTER)
 
-    # Clean architectural room label + tiny floor finish subtitle (offset away from horizontal section lines)
+    # Clean architectural room label + SENCICO N.P.T. symbol + tiny floor finish subtitle
     mid_x = (min_x + max_x) / 2.0
     mid_y = (min_y + max_y) / 2.0
     for sec in sections:
         if str(sec.get("orientation", "horizontal")).lower() == "horizontal":
             cut_y = float(sec.get("cut_coord_m", (min_y + max_y) / 2.0))
-            if abs(cut_y - mid_y) < 0.28:
-                mid_y = cut_y + 0.34 if (max_y - cut_y) > 0.70 else cut_y - 0.34
+            if abs(cut_y - mid_y) < 0.34:
+                mid_y = cut_y + 0.42 if (max_y - cut_y) > 0.85 else cut_y - 0.42
                 break
     t_room = msp.add_text(room_name.upper(), height=0.11, dxfattribs={"layer": "A-TEXTO"})
-    t_room.set_placement((mid_x, mid_y + 0.04), align=TextEntityAlignment.MIDDLE_CENTER)
+    t_room.set_placement((mid_x, mid_y + 0.08), align=TextEntityAlignment.MIDDLE_CENTER)
+    clean_npt = npt_level.strip() if npt_level and str(npt_level).strip() else "+0.00"
+    npt_label = clean_npt if clean_npt.upper().startswith("N.") else f"N.P.T. {clean_npt}"
+    place_level_marker_plan(msp, mid_x - 0.32, mid_y - 0.08, level_text=npt_label, scale=0.11)
     if floor_finish_note:
-        t_fin = msp.add_text(floor_finish_note, height=0.048, dxfattribs={"layer": "A-COTAS"})
-        t_fin.set_placement((mid_x, mid_y - 0.09), align=TextEntityAlignment.MIDDLE_CENTER)
+        t_fin = msp.add_text(floor_finish_note, height=0.046, dxfattribs={"layer": "A-COTAS"})
+        t_fin.set_placement((mid_x, mid_y - 0.22), align=TextEntityAlignment.MIDDLE_CENTER)
 
-    # Minimalist section cut lines (open triangle + crisp letter)
+    # SENCICO section cut lines (DASHDOT thick line + filled black triangle + letter)
     for sec in sections:
         _draw_minimalist_section_line(msp, min_x, min_y, max_x, max_y, sec)
 
@@ -475,10 +501,22 @@ def _draw_plan_in_modelspace(
     dims_count += _add_double_dim_chain_vertical(msp, left_breaks, min_x, inner_offset=0.32, outer_offset=0.64)
     dims_count += _add_double_dim_chain_vertical(msp, right_breaks, max_x, inner_offset=-0.32, outer_offset=-0.64)
 
-    full_min_x = min_x - 1.25
+    # SENCICO perimeter structural axes (A-EJES CENTER lines + bubbles 1, 2 / A, B outside dim chains)
+    if include_structural_axes:
+        ax_ext_top = max_y + 0.98
+        ax_ext_left = min_x - 0.98
+        for idx_x, ax_x in enumerate((min_x + 0.075, max_x - 0.075), start=1):
+            msp.add_line((ax_x, max_y + 0.72), (ax_x, ax_ext_top - 0.13), dxfattribs={"layer": "A-EJES"})
+            place_axis_bubble(msp, ax_x, ax_ext_top, label=str(idx_x), radius=0.12)
+        for idx_y, (ax_y, ax_lbl) in enumerate(((max_y - 0.075, "A"), (min_y + 0.075, "B"))):
+            msp.add_line((ax_ext_left + 0.13, ax_y), (min_x - 0.72, ax_y), dxfattribs={"layer": "A-EJES"})
+            place_axis_bubble(msp, ax_ext_left, ax_y, label=ax_lbl, radius=0.12)
+
+    pad_margin = 1.38 if include_structural_axes else 1.25
+    full_min_x = min_x - pad_margin
     full_max_x = max_x + 1.25
     full_min_y = min_y - 1.25
-    full_max_y = max_y + 1.25
+    full_max_y = max_y + pad_margin
 
     return {
         "name": f"{room_name} - PLANTA",
@@ -506,9 +544,12 @@ def _draw_section_or_elevation_in_modelspace(
     origin_y: float,
     title: str,
     is_section: bool = True,
+    npt_level: str = "+0.00",
 ) -> dict[str, Any]:
-    """Draw a studio-grade section/elevation with SOLID BLACK cut slabs/walls, soft gray background, and 2-tier height dims."""
+    """Draw a SENCICO studio-grade section/elevation with SOLID BLACK cut slabs/walls, true SectionPlane cut segments, N.P.T./N.T.T. markers, and 2-tier height dims."""
     items = view_data.get("items") or []
+    cut_segs_direct = view_data.get("cut_segments_2d") or []
+    bg_segs_direct = view_data.get("background_segments_2d") or []
     overall = view_data.get("overall_bounds_2d") or {
         "min_u": 0.0,
         "max_u": 4.0,
@@ -523,6 +564,26 @@ def _draw_section_or_elevation_in_modelspace(
 
     segments_drawn = 0
     v_breaks = [min_v, origin_y, max_v]
+
+    # Direct SectionPlane analytical cut segments (v1.2.0 SketchUp SectionPlane parallel projection)
+    for seg in cut_segs_direct:
+        if len(seg) >= 4:
+            msp.add_line(
+                (origin_x + float(seg[0]), origin_y + float(seg[1])),
+                (origin_x + float(seg[2]), origin_y + float(seg[3])),
+                dxfattribs={"layer": "A-MUROS"},
+            )
+            segments_drawn += 1
+
+    for seg in bg_segs_direct:
+        if len(seg) >= 4:
+            layer_bg = str(seg[4]) if len(seg) >= 5 and seg[4] else "A-MOBILIARIO"
+            msp.add_line(
+                (origin_x + float(seg[0]), origin_y + float(seg[1])),
+                (origin_x + float(seg[2]), origin_y + float(seg[3])),
+                dxfattribs={"layer": layer_bg},
+            )
+            segments_drawn += 1
 
     for item in items:
         tag = str(item.get("tag", "")).upper()
@@ -539,6 +600,15 @@ def _draw_section_or_elevation_in_modelspace(
             layer = "A-ILUMINACION"
         else:
             layer = "A-MOBILIARIO"
+
+        for seg in item.get("cut_segments_2d") or []:
+            if len(seg) == 4:
+                msp.add_line(
+                    (origin_x + float(seg[0]), origin_y + float(seg[1])),
+                    (origin_x + float(seg[2]), origin_y + float(seg[3])),
+                    dxfattribs={"layer": "A-MUROS"},
+                )
+                segments_drawn += 1
 
         for seg in item.get("segments_2d") or []:
             if len(seg) == 4:
@@ -572,14 +642,25 @@ def _draw_section_or_elevation_in_modelspace(
         min_v = slab_bot
         v_breaks.append(slab_bot)
 
-    # 2-tier vertical architectural height chains on LEFT & RIGHT (like Plantas_y_Corte_-_Local_hyo.pdf)
+    # 2-tier vertical architectural height chains on LEFT & RIGHT
     _add_double_dim_chain_vertical(msp, v_breaks, min_u, inner_offset=0.30, outer_offset=0.62)
     _add_double_dim_chain_vertical(msp, v_breaks, max_u, inner_offset=-0.30, outer_offset=-0.62)
 
+    # SENCICO Section / Elevation Datum Level Triangles (N.P.T. & N.T.T.) cleanly outside right dim chain
+    try:
+        base_z = float(str(npt_level).replace("N.P.T.", "").replace("NPT", "").replace("+", "").strip() or "0.0")
+    except ValueError:
+        base_z = 0.0
+    ceiling_h = max(0.5, max_v - origin_y)
+    ntt_z = base_z + ceiling_h
+    lvl_x = max_u + 0.90
+    place_level_marker_section(msp, lvl_x, origin_y, level_text=f"N.P.T. {base_z:+.2f}", scale=0.14)
+    place_level_marker_section(msp, lvl_x, max_v, level_text=f"N.T.T. {ntt_z:+.2f}", scale=0.14)
+
     full_min_x = min_u - 0.95
-    full_max_x = max_u + 0.95
+    full_max_x = max_u + 1.85
     full_min_y = min_v - 0.35
-    full_max_y = max_v + 0.40
+    full_max_y = max_v + 0.45
 
     return {
         "name": title,
@@ -709,6 +790,9 @@ def build_master_project_dxf(
     extra_sheets: list[str] | None = None,
     ceiling_spec: dict[str, Any] | None = None,
     safety_spec: dict[str, Any] | None = None,
+    npt_level: str = "+0.00",
+    include_structural_axes: bool = True,
+    finishes_schedule: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Build ONE unified Studio-Grade CAD document (Model Space + 1 or more Paper Space Layout tabs A3/A2/A1)."""
     dxf_path.parent.mkdir(parents=True, exist_ok=True)
@@ -733,6 +817,8 @@ def build_master_project_dxf(
         include_wall_poche=include_wall_hatch,
         include_furniture_labels=include_furniture_labels,
         use_clean_2d_blocks=use_clean_2d_blocks,
+        npt_level=npt_level,
+        include_structural_axes=include_structural_axes,
     )
 
     secondary_boxes: list[dict[str, Any]] = []
@@ -749,6 +835,7 @@ def build_master_project_dxf(
             origin_y=0.0,
             title=f"{project_name} - CORTE {lbl}",
             is_section=True,
+            npt_level=npt_level,
         )
         secondary_boxes.append(box)
         cursor_x = box["max_x"] + view_gap_m
@@ -763,6 +850,7 @@ def build_master_project_dxf(
             origin_y=0.0,
             title=custom_title,
             is_section=False,
+            npt_level=npt_level,
         )
         secondary_boxes.append(box)
         cursor_x = box["max_x"] + view_gap_m
@@ -918,6 +1006,15 @@ def build_master_project_dxf(
             sheet_title=sheet_title,
             sheet_code=sheet_code,
         )
+        left_strip_w = (bx1 - mb_w) - bx0 - 4.0
+        if finishes_schedule and left_strip_w >= 120.0:
+            draw_cuadro_de_acabados(
+                space=psp,
+                x0=bx0,
+                y0=by0,
+                width=min(left_strip_w, 215.0),
+                finishes=finishes_schedule[:4],
+            )
 
     # 3. Optional Extra Discipline Sheets inside the SAME `.dwg` (v0.7.0)
     extra_sheets_built: list[dict[str, Any]] = []
