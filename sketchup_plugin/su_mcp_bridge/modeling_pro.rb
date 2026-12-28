@@ -500,11 +500,40 @@ module InteriorCadMcp
       hide_ceiling = params.key?('hide_ceiling') ? !!params['hide_ceiling'] : false
       exclude_tags << '01_ARQ_TECHO' if hide_ceiling && !exclude_tags.include?('01_ARQ_TECHO')
       max_tris = (params['max_triangles'] || 80_000).to_i
+      floor_h = (params['floor_height_m'] || 2.85).to_f
+      floor_h = 2.85 if floor_h <= 0.5
+
+      bb_all = model.bounds
+      model_h_m = bb_all.empty? ? 2.8 : to_m(bb_all.height)
+      min_z_all_m = bb_all.empty? ? 0.0 : to_m(bb_all.min.z)
+      is_multifloor_model = model_h_m > (floor_h * 1.25)
+
+      detect_floor = lambda do |label_text, z_m|
+        txt = label_text.to_s.upcase
+        return 'Sotano' if txt.match?(/\b(SOTANO|S[OÓ]TANO|BASEMENT|SUBSUELO|P0)\b/)
+        return 'Azotea' if txt.match?(/\b(AZOTEA|ROOF|ROOFTOP|TERRAZA_ALTA)\b/)
+
+        if (m = txt.match(/(?:^|[\s_\-\/])(?:PISO|NIVEL|PLANTA|LEVEL|FL|P|N)[\s_\-]?([1-9])(?:$|[\s_\-\/])/))
+          return "Piso #{m[1]}"
+        end
+        return 'Piso 1' if txt.match?(/\b(PRIMER|PB|PLANTA_BAJA)\b/)
+        return 'Piso 2' if txt.match?(/\b(SEGUNDO)\b/)
+        return 'Piso 3' if txt.match?(/\b(TERCER)\b/)
+
+        if is_multifloor_model && !z_m.nil?
+          rel_z = z_m - min_z_all_m
+          return 'Sotano' if rel_z < -0.35
+
+          idx = (rel_z / floor_h).floor + 1
+          return "Piso #{[idx, 1].max}"
+        end
+        'Piso 1'
+      end
 
       buckets = {}
       tri_total = 0
 
-      collect_faces = lambda do |ents, parent_tr, parent_mat, parent_tag, depth|
+      collect_faces = lambda do |ents, parent_tr, parent_mat, parent_tag, parent_name, depth|
         return if depth > 6 || tri_total >= max_tris
 
         ents.each do |e|
@@ -518,8 +547,9 @@ module InteriorCadMcp
           if e.is_a?(Sketchup::Group) || e.is_a?(Sketchup::ComponentInstance)
             sub_mat = e.material || parent_mat
             sub_tr = parent_tr * e.transformation
+            sub_name = e.name.to_s.empty? ? parent_name : "#{parent_name} #{e.name}"
             sub_ents = e.respond_to?(:entities) ? e.entities : e.definition.entities
-            collect_faces.call(sub_ents, sub_tr, sub_mat, lyr, depth + 1)
+            collect_faces.call(sub_ents, sub_tr, sub_mat, lyr, sub_name, depth + 1)
           elsif e.is_a?(Sketchup::Face)
             mat = e.material || e.back_material || parent_mat
             hex = '#D6D2CB'
@@ -530,15 +560,21 @@ module InteriorCadMcp
               alpha = mat.alpha.to_f.round(2) if mat.respond_to?(:alpha)
             end
 
-            bkey = "#{lyr}|#{hex}|#{alpha}"
-            bucket = (buckets[bkey] ||= { name: lyr, color_hex: hex, alpha: alpha, vertices: [], indices: [] })
-
             pm = e.mesh(0)
-            base_idx = bucket[:vertices].length
-            pm.points.each do |pt|
+            pts_m = pm.points.map do |pt|
               wp = pt.transform(parent_tr)
-              bucket[:vertices] << [wp.x.to_m.round(4), wp.y.to_m.round(4), wp.z.to_m.round(4)]
+              [wp.x.to_m.round(4), wp.y.to_m.round(4), wp.z.to_m.round(4)]
             end
+            next if pts_m.empty?
+
+            avg_z = pts_m.reduce(0.0) { |acc, p| acc + p[2] } / pts_m.length.to_f
+            floor_name = detect_floor.call("#{lyr} #{parent_name}", avg_z)
+
+            bkey = "#{floor_name}|#{lyr}|#{hex}|#{alpha}"
+            bucket = (buckets[bkey] ||= { name: "#{floor_name} | #{lyr}", floor: floor_name, tag: lyr, color_hex: hex, alpha: alpha, vertices: [], indices: [] })
+
+            base_idx = bucket[:vertices].length
+            pts_m.each { |p| bucket[:vertices] << p }
             pm.polygons.each do |poly|
               next unless poly.length >= 3
               break if tri_total >= max_tris
@@ -553,7 +589,7 @@ module InteriorCadMcp
         end
       end
 
-      collect_faces.call(model.active_entities, Geom::Transformation.new, nil, 'Model', 0)
+      collect_faces.call(model.active_entities, Geom::Transformation.new, nil, 'Model', '', 0)
 
       all_section_planes = model.active_entities.grep(Sketchup::SectionPlane).map do |sp|
         pl = sp.get_plane
@@ -604,8 +640,10 @@ module InteriorCadMcp
             end
           end
 
+          cam_floor = detect_floor.call(pg.name, tgt.z.to_m.to_f)
           cam_entry = {
             name: pg.name,
+            floor: cam_floor,
             fov_deg: cam.perspective? ? cam.fov.round(1) : 45.0,
             eye_m: [eye.x.to_m.round(3), eye.y.to_m.round(3), eye.z.to_m.round(3)],
             target_m: [tgt.x.to_m.round(3), tgt.y.to_m.round(3), tgt.z.to_m.round(3)]
@@ -622,7 +660,8 @@ module InteriorCadMcp
         meshes: buckets.values,
         triangles_total: tri_total,
         cameras: cameras,
-        section_planes: all_section_planes
+        section_planes: all_section_planes,
+        floor_height_m: floor_h
       }
     end
 

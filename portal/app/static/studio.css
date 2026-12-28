@@ -692,6 +692,76 @@ input:focus, select:focus, textarea:focus {
   font-weight: 500;
 }
 
+/* v1.4.0 — Multi-Floor & Multi-Room Spatial Bar + 3D Hotspots */
+.spatial-nav {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px 18px;
+  margin-bottom: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.spatial-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+.spatial-lbl {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: var(--muted);
+  min-width: 78px;
+  font-weight: 600;
+}
+.hotspot-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 6;
+}
+.hotspot-pin {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 4px 7px;
+  border-radius: 999px;
+  background: rgba(11, 13, 17, 0.86);
+  border: 1px solid rgba(214, 150, 48, 0.72);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  transition: transform 0.14s ease, background 0.14s ease;
+}
+.hotspot-pin:hover,
+.hotspot-pin.active {
+  background: var(--accent);
+  color: #0b0d11;
+  transform: translate(-50%, -50%) scale(1.07);
+}
+.hotspot-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px rgba(214, 150, 48, 0.30);
+}
+.hotspot-pin:hover .hotspot-dot,
+.hotspot-pin.active .hotspot-dot {
+  background: #0b0d11;
+  box-shadow: none;
+}
+
 @media (max-width: 720px) {
   .topbar { padding: 12px 16px; }
   .container { padding: 18px 14px 64px; }

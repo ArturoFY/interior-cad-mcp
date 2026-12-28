@@ -35,7 +35,7 @@ BRAND_DIR.mkdir(parents=True, exist_ok=True)
 
 db = PortalDB(DATA_DIR / "portal.db")
 
-app = FastAPI(title="Interior CAD 3D Studio Portal", version="1.3.0", docs_url=None, redoc_url=None)
+app = FastAPI(title="Interior CAD 3D Studio Portal", version="1.4.0", docs_url=None, redoc_url=None)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 ADMIN_COOKIE = "icp_admin_sess"
@@ -92,7 +92,7 @@ def _branding_payload() -> dict[str, Any]:
 
 @app.get("/health")
 def health() -> dict[str, Any]:
-    return {"status": "ok", "version": "1.3.0"}
+    return {"status": "ok", "version": "1.4.0"}
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -285,6 +285,8 @@ async def publish_project(
     manifest: dict[str, Any] = {
         "cameras": meta.get("cameras") or old_manifest.get("cameras") or [],
         "section_planes": meta.get("section_planes") if meta.get("section_planes") is not None else (old_manifest.get("section_planes") or []),
+        "floors": meta.get("floors") if meta.get("floors") is not None else (old_manifest.get("floors") or []),
+        "rooms": meta.get("rooms") if meta.get("rooms") is not None else (old_manifest.get("rooms") or []),
         "boq_summary": meta.get("boq_summary") or old_manifest.get("boq_summary") or {},
         "budget": meta.get("budget") if meta.get("budget") is not None else old_manifest.get("budget"),
         "melamine": meta.get("melamine") if meta.get("melamine") is not None else old_manifest.get("melamine"),
@@ -304,6 +306,8 @@ async def publish_project(
         render_labels = meta.get("render_labels") or []
         render_scenes = meta.get("render_scenes") or []
         render_modes = meta.get("render_modes") or []
+        render_floors = meta.get("render_floors") or []
+        render_rooms = meta.get("render_rooms") or []
         for idx, rf in enumerate(renders):
             if not rf.filename:
                 continue
@@ -317,12 +321,17 @@ async def publish_project(
                 entry["scene"] = str(render_scenes[idx]).strip()
             if idx < len(render_modes) and render_modes[idx]:
                 entry["mode"] = str(render_modes[idx]).strip().lower()
+            if idx < len(render_floors) and render_floors[idx]:
+                entry["floor"] = str(render_floors[idx]).strip()
+            if idx < len(render_rooms) and render_rooms[idx]:
+                entry["room"] = str(render_rooms[idx]).strip()
             saved_renders.append(entry)
         manifest["renders"] = saved_renders
 
     if plans:
         saved_plans = []
         plan_labels = meta.get("plan_labels") or []
+        plan_floors = meta.get("plan_floors") or []
         for idx, pf in enumerate(plans):
             if not pf.filename:
                 continue
@@ -331,7 +340,10 @@ async def publish_project(
             with dst.open("wb") as f:
                 shutil.copyfileobj(pf.file, f)
             lbl = plan_labels[idx] if idx < len(plan_labels) else Path(fname).stem.replace("_", " ").upper()
-            saved_plans.append({"label": lbl, "filename": fname, "url": f"/files/{slug}/plans/{fname}"})
+            p_entry: dict[str, Any] = {"label": lbl, "filename": fname, "url": f"/files/{slug}/plans/{fname}"}
+            if idx < len(plan_floors) and plan_floors[idx]:
+                p_entry["floor"] = str(plan_floors[idx]).strip()
+            saved_plans.append(p_entry)
         manifest["plans"] = saved_plans
 
     if melamine_diagram and melamine_diagram.filename:

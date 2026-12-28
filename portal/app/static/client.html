@@ -68,13 +68,26 @@
 
     <p id="projDesc" class="hidden" style="color: var(--muted); font-size: 14px; margin: 0 0 22px; max-width: 820px;"></p>
 
-    <!-- 1. Interactive 3D Viewer (v1.3.0: Live Clipping + Auto-Tour + Video Recorder) -->
+    <!-- 0. Multi-Floor & Multi-Room Interactive Explorer Bar (v1.4.0) -->
+    <section id="spatialNavBar" class="spatial-nav hidden">
+      <div id="floorRow" class="spatial-row hidden">
+        <span class="spatial-lbl">Niveles</span>
+        <div id="floorBtns" style="display:flex; flex-wrap:wrap; gap:6px;"></div>
+      </div>
+      <div id="roomRow" class="spatial-row hidden">
+        <span class="spatial-lbl">Ambientes</span>
+        <div id="roomBtns" style="display:flex; flex-wrap:wrap; gap:6px;"></div>
+      </div>
+    </section>
+
+    <!-- 1. Interactive 3D Viewer (v1.4.0: Multi-Floor + 3D Hotspots + Live Clipping + Auto-Tour) -->
     <section id="sec3d" class="card hidden">
       <div class="card-header">
         <div class="card-title"><span class="dot"></span> Recorrido 3D Interactivo</div>
         <div style="display:flex; gap:6px; flex-wrap:wrap;">
           <button id="btnResetCam" class="btn sm">Vista General</button>
           <button id="btnTopCam" class="btn sm">Planta Cenital</button>
+          <button id="btnHotspotsToggle" class="btn sm hidden">&#128205; Pines 3D</button>
           <button id="btnClipToggle" class="btn sm">&#9986; Corte 3D</button>
           <button id="btnWireframe" class="btn sm">Aristas</button>
           <button id="btnFullscreen" class="btn sm">Pantalla Completa</button>
@@ -82,6 +95,7 @@
       </div>
       <div id="viewerWrap" class="viewer-wrap">
         <canvas id="viewerCanvas" class="viewer-canvas"></canvas>
+        <div id="hotspotLayer" class="hotspot-layer"></div>
         <div class="viewer-overlay-top">
           <div id="cameraBar" class="cam-bar"></div>
           <div style="display:flex; gap:6px; align-items:center;">

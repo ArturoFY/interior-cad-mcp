@@ -184,9 +184,18 @@ def build_glb_from_sketchup_mesh(
         mat_idx = _get_or_create_material(color_hex, alpha, roughness)
 
         mesh_idx = len(gltf_meshes)
+        mesh_name = str(item.get("name") or f"Mesh_{m_idx}")
+        floor_label = str(item.get("floor") or "").strip()
+        if not floor_label:
+            if "|" in mesh_name:
+                floor_label = mesh_name.split("|", 1)[0].strip()
+            else:
+                floor_label = "Piso 1"
+        tag_label = str(item.get("tag") or mesh_name)
+
         gltf_meshes.append(
             {
-                "name": str(item.get("name") or f"Mesh_{m_idx}"),
+                "name": mesh_name,
                 "primitives": [
                     {
                         "attributes": {"POSITION": pos_acc, "NORMAL": norm_acc},
@@ -196,15 +205,50 @@ def build_glb_from_sketchup_mesh(
                 ],
             }
         )
-        nodes.append({"name": str(item.get("name") or f"Node_{m_idx}"), "mesh": mesh_idx})
+        nodes.append(
+            {
+                "name": mesh_name,
+                "mesh": mesh_idx,
+                "extras": {
+                    "floor": floor_label,
+                    "tag": tag_label,
+                    "min_y": round(float(v_gltf[:, 1].min()), 3),
+                    "max_y": round(float(v_gltf[:, 1].max()), 3),
+                },
+            }
+        )
         total_triangles += len(tri_idx)
 
     if not gltf_meshes:
         raise ValueError("No valid triangulated primitives remained after filtering.")
 
+    # Aggregate floor bounds in glTF Y-up space for instant multi-floor filtering in Three.js
+    floor_bounds: dict[str, dict[str, float]] = {}
+    for nd in nodes:
+        ex = nd.get("extras") or {}
+        fl = str(ex.get("floor") or "Piso 1")
+        mn_y = float(ex.get("min_y", 0.0))
+        mx_y = float(ex.get("max_y", 2.8))
+        if fl not in floor_bounds:
+            floor_bounds[fl] = {"min_y": mn_y, "max_y": mx_y, "meshes": 1}
+        else:
+            floor_bounds[fl]["min_y"] = min(floor_bounds[fl]["min_y"], mn_y)
+            floor_bounds[fl]["max_y"] = max(floor_bounds[fl]["max_y"], mx_y)
+            floor_bounds[fl]["meshes"] += 1
+
+    floors_list = [
+        {
+            "name": fl_name,
+            "min_y": round(info["min_y"], 3),
+            "max_y": round(info["max_y"], 3),
+            "meshes_count": int(info["meshes"]),
+        }
+        for fl_name, info in sorted(floor_bounds.items(), key=lambda kv: (kv[1]["min_y"], kv[0]))
+    ]
+
     bin_blob = b"".join(bin_chunks)
     gltf_doc = {
-        "asset": {"version": "2.0", "generator": "interior-cad-mcp v1.1.0"},
+        "asset": {"version": "2.0", "generator": "interior-cad-mcp v1.4.0"},
         "scene": 0,
         "scenes": [{"name": "InteriorScene", "nodes": list(range(len(nodes)))}],
         "nodes": nodes,
@@ -235,9 +279,6 @@ def build_glb_from_sketchup_mesh(
         if not pl or len(pl) != 4:
             return None
         a, b, c, d_m = float(pl[0]), float(pl[1]), float(pl[2]), float(pl[3])
-        # SketchUp: a*x_su + b*y_su + c*z_su + d_m >= 0
-        # glTF: x_su = x_g + cx, y_su = cy - z_g, z_su = y_g + min_z
-        # => a*x_g + c*y_g + (-b)*z_g + (a*cx + b*cy + c*min_z + d_m) >= 0
         const_g = a * cx_su + b * cy_su + c * min_z_su + d_m
         return {
             "name": str(sp_obj.get("name") or "Corte"),
@@ -255,6 +296,7 @@ def build_glb_from_sketchup_mesh(
         if eye and tgt and len(eye) == 3 and len(tgt) == 3:
             cam_out: dict[str, Any] = {
                 "name": str(cam.get("name") or "Vista"),
+                "floor": str(cam.get("floor") or (floors_list[0]["name"] if floors_list else "Piso 1")),
                 "fov": float(cam.get("fov_deg") or cam.get("fov") or 55.0),
                 "eye": [round(float(eye[0]) - cx_su, 3), round(float(eye[2]) - min_z_su, 3), round(-(float(eye[1]) - cy_su), 3)],
                 "target": [round(float(tgt[0]) - cx_su, 3), round(float(tgt[2]) - min_z_su, 3), round(-(float(tgt[1]) - cy_su), 3)],
@@ -277,4 +319,6 @@ def build_glb_from_sketchup_mesh(
         "triangles_count": total_triangles,
         "cameras": cameras_gltf,
         "section_planes": section_planes_gltf,
+        "floors": floors_list,
+        "origin_offset_su": [round(cx_su, 4), round(cy_su, 4), round(min_z_su, 4)],
     }

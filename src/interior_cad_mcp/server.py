@@ -1518,13 +1518,19 @@ def cad_publish_client_portal(
     description: str = "",
     include_3d_from_sketchup: bool = True,
     hide_ceiling_in_3d: bool = False,
+    floor_height_m: float = 2.85,
     model_glb_path: str | None = None,
     render_paths: list[str] | None = None,
     render_labels: list[str] | None = None,
     render_scenes: list[str] | None = None,
     render_modes: list[str] | None = None,
+    render_floors: list[str] | None = None,
+    render_rooms: list[str] | None = None,
     plan_pdf_paths: list[str] | None = None,
     plan_labels: list[str] | None = None,
+    plan_floors: list[str] | None = None,
+    floors: list[dict[str, Any]] | None = None,
+    rooms: list[dict[str, Any]] | None = None,
     boq_summary: dict[str, Any] | None = None,
     budget_data: dict[str, Any] | None = None,
     melamine_data: dict[str, Any] | None = None,
@@ -1536,12 +1542,13 @@ def cad_publish_client_portal(
     publish_token: str | None = None,
     dry_run_local: bool = False,
 ) -> str:
-    """Publish a complete 3D interactive client presentation to the self-hosted VPS Client Portal (v1.3.0).
+    """Publish a complete Multi-Floor & Multi-Room 3D interactive presentation to the VPS Client Portal (v1.4.0).
 
-    Automatically extracts triangulated 3D meshes, saved SketchUp cameras, AND active `SectionPlane`s
-    (for real Three.js live clipping on section views!) from SketchUp 2025 into a glTF 2.0 `.glb`.
-    Uploads `.glb`, paired Day/Night renders (`render_scenes` + `render_modes` optional), PDF sheets,
-    BOQ summary, and (hidden by default!) budget & melamine data to the VPS portal.
+    Automatically extracts triangulated 3D meshes tagged by Floor (`Piso 1`, `Piso 2`, `Azotea`...),
+    saved SketchUp cameras, active `SectionPlane`s, and 3D Room Hotspots into a glTF 2.0 `.glb`.
+    Supports in-place Day/Night render switching (`render_scenes`, `render_modes`, `render_floors`,
+    `render_rooms`), floor-filtered PDF plans (`plan_floors`), Auto-Tour video player, and admin-gated
+    budget & melamine panels (hidden by default).
     """
     slug = _slug(project_slug or title or "proyecto")
     bundle_dir = settings.output_dir / "portal_bundles" / slug
@@ -1550,6 +1557,8 @@ def cad_publish_client_portal(
     resolved_glb: Path | None = None
     extracted_cameras: list[dict[str, Any]] = []
     extracted_section_planes: list[dict[str, Any]] = []
+    extracted_floors: list[dict[str, Any]] = []
+    origin_offset_su: list[float] = [0.0, 0.0, 0.0]
     glb_stats: dict[str, Any] | None = None
 
     if model_glb_path:
@@ -1558,12 +1567,69 @@ def cad_publish_client_portal(
             raise FileNotFoundError(f"model_glb_path not found: {p}")
         resolved_glb = p
     elif include_3d_from_sketchup:
-        mesh_payload = su.call("extract_web_mesh", {"hide_ceiling": hide_ceiling_in_3d})
+        mesh_payload = su.call(
+            "extract_web_mesh",
+            {"hide_ceiling": hide_ceiling_in_3d, "floor_height_m": floor_height_m},
+        )
         out_glb = bundle_dir / "model.glb"
         glb_stats = build_glb_from_sketchup_mesh(mesh_payload, out_glb)
         resolved_glb = out_glb
         extracted_cameras = glb_stats.get("cameras") or []
         extracted_section_planes = glb_stats.get("section_planes") or []
+        extracted_floors = glb_stats.get("floors") or []
+        origin_offset_su = glb_stats.get("origin_offset_su") or [0.0, 0.0, 0.0]
+
+    # Build final floors & rooms (3D Hotspots) metadata
+    final_floors = floors if floors is not None else extracted_floors
+    cx_su, cy_su, min_z_su = origin_offset_su
+    cam_by_name = {str(c.get("name", "")).strip().lower(): c for c in extracted_cameras}
+
+    final_rooms: list[dict[str, Any]] = []
+    if rooms:
+        for idx, rm in enumerate(rooms):
+            r_name = str(rm.get("name") or f"Ambiente {idx + 1}").strip()
+            r_floor = str(rm.get("floor") or (final_floors[0]["name"] if final_floors else "Piso 1")).strip()
+            cam_match = cam_by_name.get(str(rm.get("camera_name") or r_name).strip().lower())
+            pos_3d = rm.get("position_3d")
+            if not pos_3d and rm.get("position_su_m") and len(rm["position_su_m"]) == 3:
+                px, py, pz = rm["position_su_m"]
+                pos_3d = [round(float(px) - cx_su, 3), round(float(pz) - min_z_su, 3), round(-(float(py) - cy_su), 3)]
+            elif not pos_3d and cam_match:
+                pos_3d = cam_match.get("target")
+            entry_rm: dict[str, Any] = {
+                "name": r_name,
+                "floor": r_floor,
+                "description": str(rm.get("description") or "").strip(),
+                "render_scene": str(rm.get("render_scene") or r_name).strip(),
+            }
+            if pos_3d:
+                entry_rm["position_3d"] = pos_3d
+            if cam_match:
+                entry_rm["eye"] = cam_match.get("eye")
+                entry_rm["target"] = cam_match.get("target")
+                entry_rm["fov"] = cam_match.get("fov", 54.0)
+                if cam_match.get("section_plane"):
+                    entry_rm["section_plane"] = cam_match["section_plane"]
+            elif rm.get("eye") and rm.get("target"):
+                entry_rm["eye"] = rm["eye"]
+                entry_rm["target"] = rm["target"]
+                entry_rm["fov"] = float(rm.get("fov", 54.0))
+            final_rooms.append(entry_rm)
+    elif len(extracted_cameras) >= 2:
+        # Auto-synthesize clickable 3D room hotspots from SketchUp saved scenes
+        for cam in extracted_cameras:
+            final_rooms.append(
+                {
+                    "name": cam["name"],
+                    "floor": cam.get("floor") or (final_floors[0]["name"] if final_floors else "Piso 1"),
+                    "position_3d": cam["target"],
+                    "eye": cam["eye"],
+                    "target": cam["target"],
+                    "fov": cam.get("fov", 54.0),
+                    "section_plane": cam.get("section_plane"),
+                    "render_scene": cam["name"],
+                }
+            )
 
     r_paths = [Path(p).expanduser().resolve() for p in (render_paths or []) if p]
     p_paths = [Path(p).expanduser().resolve() for p in (plan_pdf_paths or []) if p]
@@ -1577,10 +1643,15 @@ def cad_publish_client_portal(
         "description": description.strip(),
         "cameras": extracted_cameras,
         "section_planes": extracted_section_planes,
+        "floors": final_floors,
+        "rooms": final_rooms,
         "render_labels": render_labels or [],
         "render_scenes": render_scenes or [],
         "render_modes": render_modes or [],
+        "render_floors": render_floors or [],
+        "render_rooms": render_rooms or [],
         "plan_labels": plan_labels or [],
+        "plan_floors": plan_floors or [],
         "boq_summary": boq_summary or {},
         "budget": budget_data,
         "melamine": melamine_data,

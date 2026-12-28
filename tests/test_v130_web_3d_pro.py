@@ -97,10 +97,12 @@ def test_portal_v130_section_planes_and_grouped_day_night_renders(tmp_path: Path
     glb_path = tmp_path / "estudio.glb"
     glb_res = build_glb_from_sketchup_mesh(_mesh_with_section_planes(), glb_path)
 
+    from interior_cad_mcp import __version__
+
     client = TestClient(portal_main.app)
     health = client.get("/health")
     assert health.status_code == 200
-    assert health.json()["version"] == "1.3.0"
+    assert health.json()["version"] == __version__
 
     manifest = {
         "slug": "estudio-v130",

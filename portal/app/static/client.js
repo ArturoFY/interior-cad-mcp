@@ -51,9 +51,11 @@ function escapeHtml(s) {
 // =============================================================================
 
 let threeInitialized = false;
+let viewerApi = null;
+let galleryApi = null;
 
-function initThreeViewer(glbUrl, cameras, sectionPlanes) {
-  if (threeInitialized) return;
+function initThreeViewer(glbUrl, cameras, sectionPlanes, floors = [], rooms = [], onHotspotClick = null) {
+  if (threeInitialized) return viewerApi;
   threeInitialized = true;
 
   const wrap = $('viewerWrap');
@@ -392,6 +394,131 @@ function initThreeViewer(glbUrl, cameras, sectionPlanes) {
     else document.exitFullscreen?.();
   };
 
+  // --- Multi-Floor Visibility Filter + 3D Room Hotspots (v1.4.0) ---
+  let activeFloorFilter = null; // null = all floors
+  let activeRoomName = null;
+  let hotspotsVisible = true;
+  const hotspotLayer = $('hotspotLayer');
+  const hotspotEntries = [];
+  const _projVec = new THREE.Vector3();
+
+  function getObjectFloor(obj) {
+    if (obj.userData && obj.userData.floor) return String(obj.userData.floor).trim();
+    if (obj.name && obj.name.includes('|')) return obj.name.split('|')[0].trim();
+    if (obj.parent && obj.parent !== loadedRoot) return getObjectFloor(obj.parent);
+    return 'Piso 1';
+  }
+
+  function rebuildHotspots() {
+    hotspotLayer.innerHTML = '';
+    hotspotEntries.length = 0;
+    const validRooms = (rooms || []).filter((r) => Array.isArray(r.position_3d) && r.position_3d.length === 3);
+    if (validRooms.length > 0) {
+      $('btnHotspotsToggle').classList.remove('hidden');
+      $('btnHotspotsToggle').classList.toggle('active', hotspotsVisible);
+    }
+    validRooms.forEach((rm) => {
+      const btn = document.createElement('button');
+      btn.className = 'hotspot-pin' + (activeRoomName && rm.name === activeRoomName ? ' active' : '');
+      btn.innerHTML = `<span class="hotspot-dot"></span><span>${escapeHtml(rm.name)}</span>`;
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        if (typeof onHotspotClick === 'function') onHotspotClick(rm);
+      };
+      hotspotLayer.appendChild(btn);
+      hotspotEntries.push({
+        room: rm,
+        el: btn,
+        vec: new THREE.Vector3(rm.position_3d[0], rm.position_3d[1], rm.position_3d[2]),
+      });
+    });
+  }
+  rebuildHotspots();
+
+  $('btnHotspotsToggle').onclick = () => {
+    hotspotsVisible = !hotspotsVisible;
+    $('btnHotspotsToggle').classList.toggle('active', hotspotsVisible);
+    hotspotLayer.classList.toggle('hidden', !hotspotsVisible);
+  };
+
+  function updateHotspotPositions() {
+    if (!hotspotsVisible || !hotspotEntries.length) return;
+    const w = wrap.clientWidth;
+    const h = wrap.clientHeight;
+    if (!w || !h) return;
+    hotspotEntries.forEach((entry) => {
+      const floorMatch = !activeFloorFilter || !entry.room.floor || entry.room.floor.toLowerCase() === activeFloorFilter.toLowerCase();
+      if (!floorMatch) {
+        entry.el.style.display = 'none';
+        return;
+      }
+      _projVec.copy(entry.vec).project(camera);
+      if (_projVec.z > 1 || _projVec.x < -1.05 || _projVec.x > 1.05 || _projVec.y < -1.05 || _projVec.y > 1.05) {
+        entry.el.style.display = 'none';
+        return;
+      }
+      entry.el.style.display = 'inline-flex';
+      entry.el.style.left = `${((_projVec.x + 1) * 0.5) * w}px`;
+      entry.el.style.top = `${((-_projVec.y + 1) * 0.5) * h}px`;
+      entry.el.classList.toggle('active', Boolean(activeRoomName && entry.room.name === activeRoomName));
+    });
+  }
+
+  function applyFloorFilter(floorName) {
+    activeFloorFilter = floorName || null;
+    // Update camera bar visibility to highlight matching floor scenes
+    camBar.querySelectorAll('.btn').forEach((btn, idx) => {
+      const c = camList[idx];
+      const match = !activeFloorFilter || !c?.floor || c.floor.toLowerCase() === activeFloorFilter.toLowerCase();
+      btn.style.display = match ? 'inline-flex' : 'none';
+    });
+
+    if (!loadedRoot) return;
+    const floorBox = new THREE.Box3();
+    let anyVisible = false;
+    loadedRoot.traverse((obj) => {
+      if (!obj.isMesh) return;
+      const objFl = getObjectFloor(obj);
+      const show = !activeFloorFilter || objFl.toLowerCase() === activeFloorFilter.toLowerCase();
+      obj.visible = show;
+      if (show) {
+        floorBox.expandByObject(obj);
+        anyVisible = true;
+      }
+    });
+
+    if (anyVisible) {
+      const ctr = floorBox.getCenter(new THREE.Vector3());
+      const sz = floorBox.getSize(new THREE.Vector3());
+      const rad = Math.max(sz.x, sz.y, sz.z, 2.0);
+      flyToCamera(
+        [ctr.x + rad * 1.05, ctr.y + rad * 0.85, ctr.z + rad * 1.1],
+        [ctr.x, ctr.y, ctr.z],
+        50,
+        750
+      );
+    }
+  }
+
+  function focusRoomIn3D(room) {
+    stopTour(true);
+    activeRoomName = room ? room.name : null;
+    if (room && room.floor && activeFloorFilter && room.floor.toLowerCase() !== activeFloorFilter.toLowerCase()) {
+      applyFloorFilter(room.floor);
+    }
+    if (room && Array.isArray(room.eye) && Array.isArray(room.target)) {
+      flyToCamera(room.eye, room.target, room.fov || 54, 850, room.section_plane || null);
+    } else if (room && Array.isArray(room.position_3d)) {
+      const [px, py, pz] = room.position_3d;
+      flyToCamera([px + 2.4, py + 1.6, pz + 2.4], [px, py, pz], 54, 850, room.section_plane || null);
+    }
+  }
+
+  viewerApi = {
+    setFloorFilter: applyFloorFilter,
+    focusRoom: focusRoomIn3D,
+  };
+
   function animate(now) {
     requestAnimationFrame(animate);
 
@@ -467,8 +594,10 @@ function initThreeViewer(glbUrl, cameras, sectionPlanes) {
 
     controls.update();
     renderer.render(scene, camera);
+    updateHotspotPositions();
   }
   requestAnimationFrame(animate);
+  return viewerApi;
 }
 
 // =============================================================================
@@ -710,10 +839,47 @@ function initRenderGallery(renders) {
   activeViewMode = groups[0] && ((groups[0].day && groups[0].night) || groups[0].items.length >= 2) ? 'compare' : 'single';
   activeItem = groups[0]?.day || groups[0]?.items[0];
   renderActiveStage();
+
+  galleryApi = {
+    filterBy({ floor = null, room = null } = {}) {
+      const flNorm = floor ? floor.toLowerCase() : null;
+      const rmNorm = room ? room.toLowerCase() : null;
+      const cards = $('renderThumbs').querySelectorAll('.thumb-card');
+      let firstMatchIdx = -1;
+      let matchCount = 0;
+
+      groups.forEach((grp, idx) => {
+        const floorOk = !flNorm || grp.items.some((it) => (it.floor || '').toLowerCase() === flNorm);
+        const roomOk = !rmNorm || grp.title.toLowerCase().includes(rmNorm) || grp.items.some((it) =>
+          (it.room || '').toLowerCase() === rmNorm || (it.scene || '').toLowerCase().includes(rmNorm) || (it.label || '').toLowerCase().includes(rmNorm)
+        );
+        const matched = floorOk && roomOk;
+        if (matched) {
+          matchCount += 1;
+          if (firstMatchIdx === -1) firstMatchIdx = idx;
+        }
+        if (cards[idx]) cards[idx].style.display = matched ? '' : 'none';
+      });
+
+      // Graceful fallback: if filter matches 0 tagged renders, keep all thumbnails visible
+      if (matchCount === 0) {
+        cards.forEach((c) => { c.style.display = ''; });
+        return;
+      }
+      if (firstMatchIdx >= 0 && firstMatchIdx !== activeGroupIdx) {
+        activeGroupIdx = firstMatchIdx;
+        const grp = groups[activeGroupIdx];
+        activeItem = grp.day || grp.items[0];
+        activeViewMode = (grp.day && grp.night) || grp.items.length >= 2 ? 'compare' : 'single';
+        renderActiveStage();
+      }
+    },
+  };
+  return galleryApi;
 }
 
 // =============================================================================
-// 3. COMMENTS, DATA LOADING, PIN & FEEDBACK
+// 3. COMMENTS, DATA LOADING, SPATIAL EXPLORER, PIN & FEEDBACK
 // =============================================================================
 
 function renderComments(comments) {
@@ -761,11 +927,99 @@ async function loadProject() {
   if (data.client_name && !$('cAuthor').value) $('cAuthor').value = data.client_name;
 
   const m = data.manifest || {};
+  const floors = m.floors || [];
+  const rooms = m.rooms || [];
 
-  // 1. 3D Model + SectionPlanes + Auto-Tour
+  // Plan tab selector helper (so choosing a Floor can switch PDF plan automatically)
+  const planButtons = [];
+  const plans = m.plans || [];
+
+  function selectSpatialState(floorName, roomObj = null) {
+    // 1. Update Floor buttons UI
+    $('floorBtns').querySelectorAll('.btn').forEach((b) => {
+      const bf = b.dataset.floor || '';
+      b.classList.toggle('active', (floorName || '') === bf);
+    });
+
+    // 2. Rebuild Room chips filtered by active floor
+    const roomBtns = $('roomBtns');
+    roomBtns.innerHTML = '';
+    const filteredRooms = floorName
+      ? rooms.filter((r) => !r.floor || r.floor.toLowerCase() === floorName.toLowerCase())
+      : rooms;
+    if (filteredRooms.length > 0) {
+      const allBtn = document.createElement('button');
+      allBtn.className = 'btn sm' + (!roomObj ? ' active' : '');
+      allBtn.textContent = 'Todos los ambientes';
+      allBtn.onclick = () => selectSpatialState(floorName, null);
+      roomBtns.appendChild(allBtn);
+
+      filteredRooms.forEach((rm) => {
+        const rb = document.createElement('button');
+        rb.className = 'btn sm' + (roomObj && roomObj.name === rm.name ? ' active' : '');
+        rb.textContent = rm.name;
+        rb.onclick = () => selectSpatialState(rm.floor || floorName, rm);
+        roomBtns.appendChild(rb);
+      });
+    }
+
+    // 3. Sync 3D Viewer (Floor filter + Room camera flight)
+    if (viewerApi) {
+      if (roomObj) {
+        viewerApi.setFloorFilter(roomObj.floor || floorName || null);
+        viewerApi.focusRoom(roomObj);
+      } else {
+        viewerApi.setFloorFilter(floorName || null);
+      }
+    }
+
+    // 4. Sync Render Gallery (filter by Floor / Room)
+    if (galleryApi) {
+      galleryApi.filterBy({ floor: floorName || null, room: roomObj ? (roomObj.render_scene || roomObj.name) : null });
+    }
+
+    // 5. Sync PDF Plans tab when a plan matches the chosen floor
+    if (floorName && planButtons.length > 0) {
+      const matchPlan = planButtons.find((pb) => (pb.plan.floor || '').toLowerCase() === floorName.toLowerCase());
+      if (matchPlan) matchPlan.btn.click();
+    }
+  }
+
+  // 0. Multi-Floor & Multi-Room Spatial Explorer Bar (shown when >1 floor OR >=2 rooms)
+  if (floors.length > 1 || rooms.length >= 2) {
+    $('spatialNavBar').classList.remove('hidden');
+    if (floors.length > 1) {
+      $('floorRow').classList.remove('hidden');
+      const fWrap = $('floorBtns');
+      fWrap.innerHTML = '';
+      const allFl = document.createElement('button');
+      allFl.className = 'btn sm active';
+      allFl.dataset.floor = '';
+      allFl.textContent = 'Todos los pisos';
+      allFl.onclick = () => selectSpatialState(null, null);
+      fWrap.appendChild(allFl);
+
+      floors.forEach((fl) => {
+        const fb = document.createElement('button');
+        fb.className = 'btn sm';
+        fb.dataset.floor = fl.name;
+        fb.textContent = fl.name;
+        fb.onclick = () => selectSpatialState(fl.name, null);
+        fWrap.appendChild(fb);
+      });
+    }
+    if (rooms.length >= 2) {
+      $('roomRow').classList.remove('hidden');
+    }
+  }
+
+  // 1. 3D Model + Multi-Floor + 3D Hotspots + SectionPlanes + Auto-Tour
   if (m.model_glb) {
     $('sec3d').classList.remove('hidden');
-    initThreeViewer(m.model_glb, m.cameras || [], m.section_planes || []);
+    initThreeViewer(m.model_glb, m.cameras || [], m.section_planes || [], floors, rooms, (clickedRoom) => {
+      selectSpatialState(clickedRoom.floor || null, clickedRoom);
+      showToast(`Ambiente: ${clickedRoom.name}${clickedRoom.floor ? ' — ' + clickedRoom.floor : ''}`);
+    });
   }
 
   // 2. Renders + In-Place Day/Night Comparison & Lightbox
@@ -774,7 +1028,6 @@ async function loadProject() {
   }
 
   // 3. Architectural Plans (PDF)
-  const plans = m.plans || [];
   if (plans.length >= 1) {
     $('secPlans').classList.remove('hidden');
     const tabs = $('planTabs');
@@ -789,11 +1042,17 @@ async function loadProject() {
     plans.forEach((p, idx) => {
       const btn = document.createElement('button');
       btn.className = 'btn sm';
-      btn.textContent = p.label;
+      btn.textContent = p.floor ? `${p.label} (${p.floor})` : p.label;
       btn.onclick = () => selectPlan(p, btn);
       tabs.appendChild(btn);
+      planButtons.push({ plan: p, btn });
       if (idx === 0) selectPlan(p, btn);
     });
+  }
+
+  // Populate initial room chips after viewer/gallery/plans are wired
+  if (floors.length > 1 || rooms.length >= 2) {
+    selectSpatialState(null, null);
   }
 
   // 4. Optional Budget (only present when show_budget=true on server!)
