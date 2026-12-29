@@ -119,15 +119,13 @@ document.querySelectorAll('.dock-tab').forEach((btn) => {
 
 function applyBranding(b) {
   if (!b) return;
-  $('brandName').textContent = b.studio_name || 'ATELIER 3D STUDIO';
-  $('brandTagline').textContent = b.tagline || 'Arquitectura & Diseno Interior 3D';
+  if (b.studio_name) $('brandName').textContent = b.studio_name;
+  if (typeof b.tagline === 'string') $('brandTagline').textContent = b.tagline;
   if (b.accent_color) {
     document.documentElement.style.setProperty('--accent', b.accent_color);
   }
-  if (b.logo_url) {
+  if (b.logo_url && $('brandLogo')) {
     $('brandLogo').src = b.logo_url;
-    $('brandLogo').classList.remove('hidden');
-    $('brandMark').classList.add('hidden');
   }
   if (b.whatsapp_number) {
     const clean = b.whatsapp_number.replace(/[^0-9]/g, '');
@@ -821,6 +819,7 @@ function initRenderGallery(renders) {
     $('btnModeCompare').classList.toggle('hidden', !canCompare);
     $('btnModeDay').classList.toggle('hidden', !grp.day);
     $('btnModeNight').classList.toggle('hidden', !grp.night);
+    $('btnCompareFullscreen')?.classList.toggle('hidden', !(activeViewMode === 'compare' && canCompare));
     $('btnModeCompare').classList.toggle('active', activeViewMode === 'compare');
     $('btnModeDay').classList.toggle('active', activeViewMode === 'single' && grp.day && activeItem.url === grp.day.url);
     $('btnModeNight').classList.toggle('active', activeViewMode === 'single' && grp.night && activeItem.url === grp.night.url);
@@ -892,6 +891,16 @@ function initRenderGallery(renders) {
     if (grp?.night) { activeItem = grp.night; activeViewMode = 'single'; renderActiveStage(); }
   };
 
+  $('btnCompareFullscreen')?.addEventListener('click', () => {
+    const box = $('compareBox');
+    if (!box) return;
+    if (!document.fullscreenElement) box.requestFullscreen?.().catch(() => {});
+    else document.exitFullscreen?.();
+  });
+  document.addEventListener('fullscreenchange', () => {
+    requestAnimationFrame(() => window._refreshCompareSplit?.());
+  });
+
   // Thumbnail strip by scene/room
   const strip = $('renderThumbs');
   strip.innerHTML = '';
@@ -915,7 +924,7 @@ function initRenderGallery(renders) {
     strip.appendChild(card);
   });
 
-  // Native <dialog> Lightbox
+  // Native <dialog> Full-Viewport Lightbox
   const dlg = $('lightboxDialog');
   let lbFlatIdx = 0;
 
@@ -938,6 +947,24 @@ function initRenderGallery(renders) {
       pairBtn.classList.add('hidden');
     }
     if (!dlg.open) dlg.showModal();
+  }
+
+  // Optional Full-Bleed Architectural Cover Banner -> click opens fullscreen lightbox
+  const heroCover = $('heroCover');
+  const firstCover = groups[0]?.day || groups[0]?.items?.[0];
+  if (heroCover && firstCover) {
+    $('heroCoverImg').src = firstCover.url;
+    $('heroCoverImg').alt = firstCover.label || 'Portada del proyecto';
+    $('heroCoverCaption').textContent = firstCover.label || groups[0].title || 'Vista principal';
+    heroCover.classList.remove('hidden');
+    const openCover = () => showLightboxAt(firstCover._flatIdx || 0);
+    heroCover.onclick = openCover;
+    heroCover.onkeydown = (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        openCover();
+      }
+    };
   }
 
   $('btnOpenLightbox').onclick = () => showLightboxAt(activeViewMode === 'compare' ? cmpLeftIdx : (activeItem?._flatIdx || 0));
@@ -989,6 +1016,13 @@ function initPlans(plans) {
   $('navTabPlans').classList.remove('hidden');
   $('mobTabPlans').classList.remove('hidden');
   $('cntPlans').textContent = String(plans.length);
+
+  $('btnPdfFullscreen')?.addEventListener('click', () => {
+    const stage = $('pdfStage');
+    if (!stage) return;
+    if (!document.fullscreenElement) stage.requestFullscreen?.().catch(() => {});
+    else document.exitFullscreen?.();
+  });
 
   const tabs = $('planTabs');
   tabs.innerHTML = '';
@@ -1179,7 +1213,12 @@ function renderComments(comments) {
 
 async function loadProject() {
   try {
-    const resp = await fetch(`/api/p/${encodeURIComponent(slug)}/data`);
+    const prefetched = window.__projDataPromise;
+    window.__projDataPromise = null;
+    const resp = prefetched
+      ? await prefetched
+      : await fetch(`/api/p/${encodeURIComponent(slug)}/data`);
+    $('loadingGate')?.classList.add('hidden');
     if (resp.status === 404) {
       $('errorGate').classList.remove('hidden');
       return;
@@ -1233,6 +1272,7 @@ async function loadProject() {
     const defaultView = has3d ? '3d' : hasRenders ? 'renders' : hasPlans ? 'plans' : 'feedback';
     selectMainView(defaultView);
   } catch {
+    $('loadingGate')?.classList.add('hidden');
     $('errorGate').classList.remove('hidden');
   }
 }

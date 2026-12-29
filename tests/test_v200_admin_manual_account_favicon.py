@@ -34,7 +34,7 @@ def test_favicon_and_default_official_isotipo(tmp_path: Path, monkeypatch: pytes
     app = _load_portal_app(tmp_path, monkeypatch)
     client = TestClient(app)
 
-    assert client.get("/health").json()["version"] == __version__ == "2.0.0"
+    assert client.get("/health").json()["version"] == __version__
 
     fav = client.get("/favicon.ico")
     assert fav.status_code == 200

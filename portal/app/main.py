@@ -1,8 +1,9 @@
-"""FastAPI Backend for Interior CAD MCP Client 3D Showcase Portal & Admin Panel (v2.0.0)."""
+"""FastAPI Backend for Interior CAD MCP Client 3D Showcase Portal & Admin Panel (v2.1.0)."""
 
 from __future__ import annotations
 
 import hmac
+import html
 import json
 import os
 import re
@@ -26,6 +27,8 @@ from .auth import (
 )
 from .db import PortalDB
 
+PORTAL_VERSION = "2.1.0"
+
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 DATA_DIR = Path(os.environ.get("PORTAL_DATA_DIR", str(BASE_DIR.parent / "portal_data"))).resolve()
@@ -36,7 +39,7 @@ BRAND_DIR.mkdir(parents=True, exist_ok=True)
 
 db = PortalDB(DATA_DIR / "portal.db")
 
-app = FastAPI(title="Interior CAD 3D Studio Portal", version="2.0.0", docs_url=None, redoc_url=None)
+app = FastAPI(title="Interior CAD 3D Studio Portal", version=PORTAL_VERSION, docs_url=None, redoc_url=None)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 ADMIN_COOKIE = "icp_admin_sess"
@@ -107,6 +110,35 @@ def _masked_token(tok: str) -> str:
     return f"{clean[:4]}••••••••{clean[-4:]}"
 
 
+def _safe_hex_color(raw: str | None, fallback: str = "#B57A22") -> str:
+    val = (raw or "").strip()
+    return val if re.fullmatch(r"#[0-9a-fA-F]{6}", val) else fallback
+
+
+def _render_branded_html(filename: str, page_title: str | None = None) -> HTMLResponse:
+    """Serve HTML with live SQLite studio branding pre-injected so zero legacy placeholders flash."""
+    b = _branding_payload()
+    studio_name = html.escape(str(b.get("studio_name") or "Estudio 3D"), quote=True)
+    tagline = html.escape(str(b.get("tagline") or ""), quote=True)
+    logo_url = html.escape(str(b.get("logo_url") or "/static/brand-iso.png"), quote=True)
+    accent = _safe_hex_color(str(b.get("accent_color") or "#B57A22"))
+    title_text = html.escape(page_title or studio_name, quote=True)
+
+    raw_html = (STATIC_DIR / filename).read_text(encoding="utf-8")
+    rendered = (
+        raw_html.replace("{{STUDIO_NAME}}", studio_name)
+        .replace("{{STUDIO_TAGLINE}}", tagline)
+        .replace("{{STUDIO_LOGO_URL}}", logo_url)
+        .replace("{{STUDIO_ACCENT}}", accent)
+        .replace("{{PAGE_TITLE}}", title_text)
+        .replace("{{ASSET_VER}}", PORTAL_VERSION)
+    )
+    return HTMLResponse(
+        content=rendered,
+        headers={"Cache-Control": "no-store, max-age=0"},
+    )
+
+
 # =============================================================================
 # HEALTH, FAVICON & PAGES
 # =============================================================================
@@ -114,7 +146,7 @@ def _masked_token(tok: str) -> str:
 
 @app.get("/health")
 def health() -> dict[str, Any]:
-    return {"status": "ok", "version": "2.0.0"}
+    return {"status": "ok", "version": PORTAL_VERSION}
 
 
 @app.get("/favicon.ico")
@@ -126,19 +158,25 @@ def favicon() -> FileResponse:
 
 
 @app.get("/", response_class=HTMLResponse)
-def landing_page() -> FileResponse:
-    return FileResponse(STATIC_DIR / "index.html")
+def landing_page() -> HTMLResponse:
+    b = _branding_payload()
+    return _render_branded_html("index.html", page_title=f"{b.get('studio_name') or 'Portal 3D'} — Proyectos")
 
 
 @app.get("/admin", response_class=HTMLResponse)
-def admin_page() -> FileResponse:
-    return FileResponse(STATIC_DIR / "admin.html")
+def admin_page() -> HTMLResponse:
+    b = _branding_payload()
+    return _render_branded_html("admin.html", page_title=f"Panel Admin — {b.get('studio_name') or 'Portal 3D'}")
 
 
 @app.get("/p/{slug}", response_class=HTMLResponse)
-def client_project_page(slug: str) -> FileResponse:
-    _safe_slug(slug)
-    return FileResponse(STATIC_DIR / "client.html")
+def client_project_page(slug: str) -> HTMLResponse:
+    s = _safe_slug(slug)
+    b = _branding_payload()
+    proj = db.get_project(s)
+    studio = str(b.get("studio_name") or "Portal 3D")
+    page_title = f"{proj['title']} — {studio}" if proj and proj.get("is_active") else f"Presentacion 3D — {studio}"
+    return _render_branded_html("client.html", page_title=page_title)
 
 
 @app.get("/api/branding")
@@ -580,7 +618,7 @@ def admin_overview(request: Request) -> dict[str, Any]:
             "admin_email": acc["admin_email"],
             "has_custom_password": acc["has_custom_password"],
             "publish_token_preview": _masked_token(get_publish_token()),
-            "portal_version": "2.0.0",
+            "portal_version": PORTAL_VERSION,
         },
         "projects": db.list_projects(),
         "comments": db.list_comments(),

@@ -107,8 +107,8 @@ document.querySelectorAll('[data-pm-tab]').forEach((btn) => {
 // =============================================================================
 
 function updateBrandingPreview() {
-  const name = $('bName').value.trim() || 'ATELIER 3D STUDIO';
-  const tag = $('bTagline').value.trim() || 'Arquitectura & Diseno Interior 3D';
+  const name = $('bName').value.trim() || $('brandName').textContent || 'Estudio 3D';
+  const tag = $('bTagline').value.trim() || '';
   const acc = $('bAccent').value || '#b57a22';
   $('prevNameLight').textContent = name;
   $('prevTagLight').textContent = tag;
@@ -134,16 +134,14 @@ document.querySelectorAll('[data-swatch]').forEach((sw) => {
 function applyBrandingUI(b) {
   if (!b) return;
   cachedBranding = b;
-  $('brandName').textContent = b.studio_name || 'ATELIER 3D STUDIO';
+  if (b.studio_name) $('brandName').textContent = b.studio_name;
   if (b.accent_color) document.documentElement.style.setProperty('--accent', b.accent_color);
   if (b.logo_url) {
     const src = b.logo_url + (b.logo_url.includes('?') ? '&' : '?') + 't=' + Date.now();
-    $('brandLogo').src = src;
-    $('brandLogo').classList.remove('hidden');
-    $('brandMark').classList.add('hidden');
-    $('loginLogo').src = src;
-    $('prevLogoLight').src = src;
-    $('prevLogoDark').src = src;
+    if ($('brandLogo')) $('brandLogo').src = src;
+    if ($('loginLogo')) $('loginLogo').src = src;
+    if ($('prevLogoLight')) $('prevLogoLight').src = src;
+    if ($('prevLogoDark')) $('prevLogoDark').src = src;
   }
   $('bName').value = b.studio_name || '';
   $('bTagline').value = b.tagline || '';
@@ -158,7 +156,7 @@ function applyAccountUI(acc) {
   $('brandSubAdmin').textContent = `Admin • ${acc.admin_name || 'Administrador'}`;
   $('accName').value = acc.admin_name || 'Administrador';
   $('accEmail').value = acc.admin_email || '';
-  $('accVersion').textContent = `v${acc.portal_version || '2.0.0'}`;
+  $('accVersion').textContent = `v${acc.portal_version || '2.1.0'}`;
   $('accTokenPreview').textContent = acc.publish_token_preview || '••••••••';
   $('accPwStatus').textContent = acc.has_custom_password
     ? 'Personalizada (guardada de forma segura en BD)'

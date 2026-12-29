@@ -4,21 +4,28 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="color-scheme" content="light dark" />
-  <title>Presentacion 3D — Proyecto</title>
+  <title>{{PAGE_TITLE}}</title>
   <link rel="icon" href="/static/favicon.ico" sizes="any" />
   <link rel="icon" type="image/png" href="/static/favicon.png" />
   <link rel="apple-touch-icon" href="/static/apple-touch-icon.png" />
+  <style>:root { --accent: {{STUDIO_ACCENT}}; }</style>
   <script>
     (function () {
       try {
         var saved = localStorage.getItem('icp_theme');
         document.documentElement.dataset.theme = saved === 'dark' ? 'dark' : 'light';
       } catch (e) {}
+      try {
+        var slug = decodeURIComponent(window.location.pathname.replace(/^\/p\//, '').replace(/\/+$/, ''));
+        if (slug) {
+          window.__projDataPromise = fetch('/api/p/' + encodeURIComponent(slug) + '/data');
+        }
+      } catch (e) {}
     })();
   </script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/studio.css" />
+  <link rel="stylesheet" href="/static/studio.css?v={{ASSET_VER}}" />
   <script type="importmap">
     {
       "imports": {
@@ -31,11 +38,10 @@
 <body>
   <header class="topbar">
     <div class="brand">
-      <img id="brandLogo" class="brand-logo hidden" alt="Logo del estudio" />
-      <div id="brandMark" class="brand-mark">3D</div>
+      <img id="brandLogo" class="brand-logo" src="{{STUDIO_LOGO_URL}}" alt="{{STUDIO_NAME}}" />
       <div class="brand-text">
-        <div id="brandName" class="brand-title">ATELIER 3D STUDIO</div>
-        <div id="brandTagline" class="brand-sub">Arquitectura &amp; Diseno Interior 3D</div>
+        <div id="brandName" class="brand-title">{{STUDIO_NAME}}</div>
+        <div id="brandTagline" class="brand-sub">{{STUDIO_TAGLINE}}</div>
       </div>
     </div>
     <div class="topbar-actions">
@@ -48,17 +54,28 @@
     </div>
   </header>
 
+  <!-- Instant Branded Glass Loading State (Zero Blank Screen Flash) -->
+  <section id="loadingGate" class="center-gate">
+    <div class="gate-card" style="display:flex; flex-direction:column; align-items:center; text-align:center; gap:var(--sp-2);">
+      <div class="studio-spinner" aria-hidden="true"></div>
+      <div>
+        <div class="gate-eyebrow" style="margin-bottom:4px;">Cargando Presentacion</div>
+        <div style="font-size:var(--text-sm); color:var(--muted);">Preparando espacio 3D, renders y planos...</div>
+      </div>
+    </div>
+  </section>
+
   <!-- PIN Gate -->
   <section id="pinGate" class="center-gate hidden">
     <div class="gate-card">
       <div class="gate-eyebrow">Acceso Privado</div>
-      <h1 id="gateTitle" style="font-size: 22px; margin-bottom: 8px;">Proyecto Protegido</h1>
-      <p style="color: var(--muted); font-size: 13.5px; margin: 0 0 18px;">Ingresa el PIN de acceso compartido por el estudio para ver tu presentacion interactiva.</p>
-      <form id="pinForm" style="display:flex; gap:8px;">
+      <h1 id="gateTitle" style="margin-bottom: var(--sp-1);">Proyecto Protegido</h1>
+      <p style="color: var(--text-secondary); font-size: var(--text-ui); margin: 0 0 var(--sp-3);">Ingresa el PIN de acceso compartido por el estudio para ver tu presentacion interactiva.</p>
+      <form id="pinForm" style="display:flex; gap:var(--sp-1);">
         <input id="pinInput" type="password" placeholder="PIN de acceso" required autocomplete="off" />
         <button class="btn primary" type="submit">Entrar</button>
       </form>
-      <div id="pinError" style="color: var(--danger); font-size: 12.5px; margin-top: 10px;"></div>
+      <div id="pinError" style="color: var(--danger); font-size: var(--text-xs); margin-top: var(--sp-15);"></div>
     </div>
   </section>
 
@@ -66,8 +83,9 @@
   <section id="errorGate" class="center-gate hidden">
     <div class="gate-card">
       <div class="gate-eyebrow">Enlace no disponible</div>
-      <h1 style="font-size: 21px; margin-bottom: 8px;">Proyecto no disponible</h1>
-      <p id="errorMsg" style="color: var(--muted); font-size: 13.5px; margin: 0;">El enlace no existe o fue desactivado temporalmente por el estudio.</p>
+      <h1 style="margin-bottom: var(--sp-1);">Proyecto no disponible</h1>
+      <p id="errorMsg" style="color: var(--text-secondary); font-size: var(--text-ui); margin: 0 0 var(--sp-2);">El enlace no existe o fue desactivado temporalmente por el estudio.</p>
+      <a class="btn sm" href="/">Volver al inicio</a>
     </div>
   </section>
 
@@ -75,14 +93,24 @@
   <main id="showcaseMain" class="container hidden">
     <div class="project-banner">
       <div>
+        <div class="hero-eyebrow">Presentacion del Proyecto</div>
         <h1 id="projTitle">Proyecto</h1>
         <div id="projMeta" class="hero-meta"></div>
       </div>
       <div class="toolbar-group">
-        <button id="btnQuickApproveTab" type="button" class="btn primary sm">Aprobar / Comentar</button>
+        <button id="btnQuickApproveTab" type="button" class="btn primary">Aprobar / Comentar</button>
       </div>
     </div>
     <p id="projDesc" class="project-desc hidden"></p>
+
+    <!-- Full-Bleed Architectural Cover Banner (Optional, opens fullscreen) -->
+    <div id="heroCover" class="hero-cover hidden" role="button" tabindex="0" aria-label="Ver portada en pantalla completa">
+      <img id="heroCoverImg" alt="Portada del proyecto" />
+      <div class="hero-cover-bar">
+        <span id="heroCoverCaption" class="hero-cover-pill">Vista principal</span>
+        <span class="hero-cover-pill">&#x26F6; Ver a pantalla completa</span>
+      </div>
+    </div>
 
     <!-- Desktop Section Navigation Tabs -->
     <nav class="workspace-tabs" role="tablist" aria-label="Secciones del proyecto">
@@ -119,7 +147,7 @@
           <button id="btnResetCam" type="button" class="btn sm subtle">Vista General</button>
           <button id="btnTopCam" type="button" class="btn sm subtle">Planta</button>
           <button id="btnWireframe" type="button" class="btn sm subtle">Aristas</button>
-          <button id="btnFullscreen" type="button" class="btn sm subtle">Pantalla Completa</button>
+          <button id="btnFullscreen" type="button" class="btn sm">Pantalla Completa</button>
         </div>
       </div>
 
@@ -128,7 +156,7 @@
         <div id="hotspotLayer" class="hotspot-layer"></div>
         <div class="viewer-hud-minimal">
           <div id="viewerSceneBadge" class="viewer-badge">Vista general</div>
-          <div style="display:flex; gap:6px; align-items:center;">
+          <div style="display:flex; gap:var(--sp-1); align-items:center;">
             <div id="clipActiveBadge" class="clip-badge hidden">
               <span id="clipBadgeText">Corte activo</span>
               <button id="btnClearClipQuick" type="button" aria-label="Quitar corte">&times;</button>
@@ -148,33 +176,30 @@
           <button type="button" class="dock-tab" role="tab" data-dock="tour" aria-selected="false">Recorrido y Video</button>
         </div>
 
-        <!-- Dock Panel 1: Scenes (Single-row horizontal rail) -->
         <div id="dockScenes" class="dock-panel">
           <div id="cameraBar" class="scene-rail"></div>
         </div>
 
-        <!-- Dock Panel 2: Floors & Rooms -->
         <div id="dockSpatial" class="dock-panel hidden">
-          <div id="floorRow" class="hidden" style="margin-bottom:10px;">
-            <div style="font-size:11.5px; font-weight:600; color:var(--muted); margin-bottom:6px;">Niveles / Pisos</div>
+          <div id="floorRow" class="hidden" style="margin-bottom:var(--sp-15);">
+            <div style="font-size:var(--text-xs); font-weight:600; color:var(--muted); margin-bottom:var(--sp-1);">Niveles / Pisos</div>
             <div id="floorBtns" class="scene-rail"></div>
           </div>
           <div id="roomRow" class="hidden">
-            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px;">
-              <span style="font-size:11.5px; font-weight:600; color:var(--muted);">Ambientes</span>
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:var(--sp-1); margin-bottom:var(--sp-1);">
+              <span style="font-size:var(--text-xs); font-weight:600; color:var(--muted);">Ambientes</span>
               <button id="btnHotspotsToggle" type="button" class="btn sm subtle hidden">Pines en 3D</button>
             </div>
             <div id="roomBtns" class="scene-rail"></div>
           </div>
         </div>
 
-        <!-- Dock Panel 3: 3-Axis Bidirectional Section Cuts (X, Y, Z + Invert!) -->
         <div id="dockCuts" class="dock-panel hidden">
           <div class="cut-presets-bar">
             <button id="btnPresetNoRoof" type="button" class="btn sm subtle">Sin techo</button>
             <button id="btnPresetFront" type="button" class="btn sm subtle">Corte frontal</button>
             <button id="btnPresetSide" type="button" class="btn sm subtle">Corte lateral</button>
-            <div id="clipScenePresets" style="display:inline-flex; gap:6px; flex-wrap:wrap;"></div>
+            <div id="clipScenePresets" style="display:inline-flex; gap:var(--sp-1); flex-wrap:wrap;"></div>
             <button id="btnClipReset" type="button" class="btn sm">Restaurar 3D</button>
           </div>
           <div class="cuts-grid">
@@ -213,7 +238,6 @@
           </div>
         </div>
 
-        <!-- Dock Panel 4: Auto-Tour & Video -->
         <div id="dockTour" class="dock-panel hidden">
           <div class="tour-dock">
             <button id="btnTourPlay" type="button" class="btn sm primary">&#9654; Iniciar Recorrido</button>
@@ -233,17 +257,17 @@
       <div class="card-header">
         <div>
           <div class="card-title"><span class="dot"></span> Renders Fotorrealistas</div>
-          <div id="activeSceneTitle" style="font-size:12.5px; color:var(--muted); margin-top:3px;"></div>
+          <div id="activeSceneTitle" style="font-size:var(--text-sm); color:var(--muted); margin-top:4px;"></div>
         </div>
         <div class="toolbar-group">
           <button id="btnModeCompare" type="button" class="btn sm hidden">Comparar Dia / Noche</button>
           <button id="btnModeDay" type="button" class="btn sm hidden">Dia</button>
           <button id="btnModeNight" type="button" class="btn sm hidden">Noche</button>
-          <button id="btnOpenLightbox" type="button" class="btn sm primary">Ampliar</button>
+          <button id="btnCompareFullscreen" type="button" class="btn sm hidden">Comparador Fullscreen</button>
+          <button id="btnOpenLightbox" type="button" class="btn sm primary">Pantalla Completa</button>
         </div>
       </div>
 
-      <!-- Free Left/Right Pair Pickers + Scene Variant Pills -->
       <div id="compareToolbar" class="compare-toolbar hidden">
         <div id="comparePickers" class="compare-pickers hidden">
           <label class="picker-chip">
@@ -275,11 +299,12 @@
       <div id="renderThumbs" class="thumb-strip"></div>
     </section>
 
-    <!-- VIEW 3: ARCHITECTURAL PLANS (PDF) -->
+    <!-- VIEW 3: ARCHITECTURAL PLANS (PDF + FULLSCREEN) -->
     <section id="viewPlans" class="card hidden" role="tabpanel" aria-labelledby="navTabPlans">
       <div class="card-header">
         <div class="card-title"><span class="dot"></span> Planos Arquitectonicos (PDF)</div>
         <div class="toolbar-group">
+          <button id="btnPdfFullscreen" type="button" class="btn sm">Pantalla Completa</button>
           <a id="pdfOpenNewBtn" class="btn sm" target="_blank" rel="noopener">Abrir PDF</a>
           <a id="pdfDownloadBtn" class="btn sm primary" target="_blank" download>Descargar PDF</a>
         </div>
@@ -289,7 +314,9 @@
         <span>Para hacer zoom fluido en celular, abre la lamina en el visor nativo:</span>
         <a id="pdfMobileBtn" class="btn sm primary" target="_blank" rel="noopener">Ver Lamina</a>
       </div>
-      <iframe id="pdfFrame" class="pdf-frame" title="Visor de Planos PDF"></iframe>
+      <div id="pdfStage" class="pdf-stage">
+        <iframe id="pdfFrame" class="pdf-frame" title="Visor de Planos PDF"></iframe>
+      </div>
     </section>
 
     <!-- VIEW 4: BUDGET & MELAMINE (Only when enabled in /admin) -->
@@ -321,7 +348,7 @@
           <div class="card-title"><span class="dot"></span> Despiece de Carpinteria Melamina 18 mm</div>
         </div>
         <div id="melMetrics" class="metrics-grid"></div>
-        <img id="melDiagram" class="hidden" style="width:100%; border-radius:8px; border:1px solid var(--border);" alt="Diagrama de corte melamina" />
+        <img id="melDiagram" class="hidden" style="width:100%; border-radius:var(--radius-sm); border:1px solid var(--border);" alt="Diagrama de corte melamina" />
       </div>
     </section>
 
@@ -334,8 +361,8 @@
           <button id="btnRequestChanges" type="button" class="btn sm">Solicitar Ajustes</button>
         </div>
       </div>
-      <form id="commentForm" style="margin-bottom: 18px;">
-        <div class="form-grid" style="margin-bottom: 10px;">
+      <form id="commentForm" style="margin-bottom: var(--sp-3);">
+        <div class="form-grid" style="margin-bottom: var(--sp-15);">
           <div class="field">
             <label for="cAuthor">Tu nombre</label>
             <input id="cAuthor" type="text" placeholder="Ej. Carlos Mendoza" required />
@@ -351,7 +378,7 @@
             </select>
           </div>
         </div>
-        <div class="field" style="margin-bottom: 10px;">
+        <div class="field" style="margin-bottom: var(--sp-15);">
           <label for="cMessage">Observacion o comentario</label>
           <textarea id="cMessage" rows="3" placeholder="Escribe aqui tus comentarios sobre distribucion, materiales, iluminacion o medidas..." required></textarea>
         </div>
@@ -385,7 +412,7 @@
     </button>
   </nav>
 
-  <!-- Native Accessible Fullscreen Render Lightbox Dialog -->
+  <!-- Native Accessible Full-Viewport Render Lightbox Dialog -->
   <dialog id="lightboxDialog" class="lightbox-dialog" closedby="any" aria-labelledby="lbCaption">
     <div class="lightbox-stage">
       <button id="lbPrev" type="button" class="lightbox-nav prev" aria-label="Render anterior">&#8249;</button>
@@ -393,7 +420,7 @@
       <button id="lbNext" type="button" class="lightbox-nav next" aria-label="Render siguiente">&#8250;</button>
     </div>
     <div class="lightbox-bar">
-      <span id="lbCaption" style="font-size:13px; font-weight:500;">Render</span>
+      <span id="lbCaption" style="font-size:var(--text-ui); font-weight:600;">Render</span>
       <div class="toolbar-group">
         <button id="lbToggleMode" type="button" class="btn sm hidden">Cambiar Dia / Noche</button>
         <a id="lbDownload" class="btn sm primary" download>Descargar</a>
@@ -403,6 +430,6 @@
   </dialog>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
-  <script type="module" src="/static/client.js"></script>
+  <script type="module" src="/static/client.js?v={{ASSET_VER}}"></script>
 </body>
 </html>

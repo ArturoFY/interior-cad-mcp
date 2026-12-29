@@ -4,10 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="color-scheme" content="light dark" />
-  <title>Portal de Proyectos 3D</title>
+  <title>{{PAGE_TITLE}}</title>
   <link rel="icon" href="/static/favicon.ico" sizes="any" />
   <link rel="icon" type="image/png" href="/static/favicon.png" />
   <link rel="apple-touch-icon" href="/static/apple-touch-icon.png" />
+  <style>:root { --accent: {{STUDIO_ACCENT}}; }</style>
   <script>
     (function () {
       try {
@@ -18,16 +19,15 @@
   </script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/studio.css" />
+  <link rel="stylesheet" href="/static/studio.css?v={{ASSET_VER}}" />
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <img id="brandLogo" class="brand-logo" src="/static/brand-iso.png" alt="Logo del estudio" />
-      <div id="brandMark" class="brand-mark hidden">3D</div>
+      <img id="brandLogo" class="brand-logo" src="{{STUDIO_LOGO_URL}}" alt="{{STUDIO_NAME}}" />
       <div class="brand-text">
-        <div id="brandName" class="brand-title">ATELIER 3D STUDIO</div>
-        <div id="brandTagline" class="brand-sub">Arquitectura &amp; Diseno Interior 3D</div>
+        <div id="brandName" class="brand-title">{{STUDIO_NAME}}</div>
+        <div id="brandTagline" class="brand-sub">{{STUDIO_TAGLINE}}</div>
       </div>
     </div>
     <div class="topbar-actions">
@@ -41,22 +41,22 @@
 
   <main class="center-gate">
     <div class="gate-card">
-      <div style="display:flex; align-items:center; gap:12px; margin-bottom:14px;">
-        <img id="gateLogo" src="/static/brand-iso.png" alt="Marca" style="width:42px; height:42px; object-fit:contain;" />
+      <div style="display:flex; align-items:center; gap:var(--sp-2); margin-bottom:var(--sp-2);">
+        <img id="gateLogo" src="{{STUDIO_LOGO_URL}}" alt="{{STUDIO_NAME}}" style="width:48px; height:48px; object-fit:contain;" />
         <div>
           <div class="gate-eyebrow" style="margin:0;">Presentacion Interactiva</div>
-          <h1 style="font-size: 22px;">Portal de Proyectos 3D</h1>
+          <h1>Portal de Proyectos 3D</h1>
         </div>
       </div>
-      <p style="color: var(--muted); font-size: 13.5px; margin: 0 0 18px;">
+      <p style="color: var(--text-secondary); font-size: var(--text-ui); margin: 0 0 var(--sp-3);">
         Ingresa el <strong>codigo de tu proyecto</strong> o tu <strong>clave de acceso (PIN)</strong> para explorar el recorrido 3D, renders de dia y noche y planos CAD.
       </p>
-      <form id="jumpForm" style="display: flex; gap: 8px;">
+      <form id="jumpForm" style="display: flex; gap: var(--sp-1);">
         <input id="slugInput" type="text" placeholder="Codigo del proyecto o PIN (ej. 2026)" required autocomplete="off" />
         <button id="btnOpenProj" class="btn primary" type="submit">Entrar</button>
       </form>
-      <div id="lookupErr" style="color: var(--danger); font-size: 12.5px; margin-top: 10px;"></div>
-      <div id="lookupMatches" class="hidden" style="margin-top: 14px; display:flex; flex-direction:column; gap:8px;"></div>
+      <div id="lookupErr" style="color: var(--danger); font-size: var(--text-xs); margin-top: var(--sp-15);"></div>
+      <div id="lookupMatches" class="hidden" style="margin-top: var(--sp-2); display:flex; flex-direction:column; gap:var(--sp-1);"></div>
     </div>
   </main>
 
@@ -72,19 +72,6 @@
     document.getElementById('btnThemeToggle').addEventListener('click', function () {
       applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
     });
-
-    fetch('/api/branding').then(function (r) { return r.json(); }).then(function (b) {
-      document.getElementById('brandName').textContent = b.studio_name || 'ATELIER 3D STUDIO';
-      document.getElementById('brandTagline').textContent = b.tagline || '';
-      if (b.accent_color) document.documentElement.style.setProperty('--accent', b.accent_color);
-      if (b.logo_url) {
-        document.getElementById('brandLogo').src = b.logo_url;
-        document.getElementById('gateLogo').src = b.logo_url;
-        document.getElementById('brandLogo').classList.remove('hidden');
-        document.getElementById('brandMark').classList.add('hidden');
-      }
-      document.title = (b.studio_name || 'Portal 3D') + ' — Proyectos';
-    }).catch(function () {});
 
     document.getElementById('jumpForm').addEventListener('submit', async function (e) {
       e.preventDefault();
@@ -116,9 +103,9 @@
         }
         if (data.matches && data.matches.length) {
           matchesEl.classList.remove('hidden');
-          matchesEl.innerHTML = '<div style="font-size:12px; color:var(--muted); font-weight:600;">Selecciona tu proyecto:</div>' +
+          matchesEl.innerHTML = '<div style="font-size:var(--text-xs); color:var(--muted); font-weight:600;">Selecciona tu proyecto:</div>' +
             data.matches.map(function (m) {
-              return '<a class="btn" style="justify-content:space-between;" href="' + m.url + '"><span>' + m.title + '</span><span style="font-size:11.5px; color:var(--muted);">' + (m.client_name || m.slug) + '</span></a>';
+              return '<a class="btn" style="justify-content:space-between;" href="' + m.url + '"><span>' + m.title + '</span><span style="font-size:var(--text-xs); color:var(--muted);">' + (m.client_name || m.slug) + '</span></a>';
             }).join('');
         }
       } catch (err) {
