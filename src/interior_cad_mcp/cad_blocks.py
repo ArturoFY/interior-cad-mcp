@@ -574,3 +574,383 @@ def load_or_create_dxf_document(template_dxf_path: Path | None = None) -> tuple[
         return doc, True
 
     return ezdxf.new("R2018", setup=True), False
+
+
+# =============================================================================
+# v1.8.0: SENCICO MULTI-ROOM LABELS, DETAILED OPENINGS & STAIRS 2D
+# =============================================================================
+
+
+def draw_room_annotation_2d(
+    msp: Any,
+    name: str,
+    x: float,
+    y: float,
+    npt: str = "+0.00",
+    area_m2: float | None = None,
+    finish: str = "",
+) -> None:
+    """Draw a SENCICO architectural room stamp: Name + optional Area (m2) + N.P.T. marker + Floor finish."""
+    t_room = msp.add_text(name.strip().upper()[:24], height=0.10, dxfattribs={"layer": "A-TEXTO"})
+    t_room.set_placement((x, y + 0.10), align=TextEntityAlignment.MIDDLE_CENTER)
+
+    y_cursor = y - 0.04
+    if area_m2 is not None and float(area_m2) > 0:
+        t_area = msp.add_text(f"A = {float(area_m2):.2f} m2", height=0.052, dxfattribs={"layer": "A-COTAS"})
+        t_area.set_placement((x, y_cursor), align=TextEntityAlignment.MIDDLE_CENTER)
+        y_cursor -= 0.12
+
+    clean_npt = str(npt or "+0.00").strip()
+    npt_label = clean_npt if clean_npt.upper().startswith("N.") else f"N.P.T. {clean_npt}"
+    place_level_marker_plan(msp, x - 0.30, y_cursor, level_text=npt_label, scale=0.10)
+
+    if finish and finish.strip():
+        t_fin = msp.add_text(finish.strip()[:30], height=0.044, dxfattribs={"layer": "A-COTAS"})
+        t_fin.set_placement((x, y_cursor - 0.13), align=TextEntityAlignment.MIDDLE_CENTER)
+
+
+def draw_sencico_opening_2d(
+    msp: Any,
+    x1: float,
+    y1: float,
+    ux: float,
+    uy: float,
+    nx: float,
+    ny: float,
+    o_start: float,
+    o_end: float,
+    half_t: float,
+    opening: dict[str, Any],
+    default_code: str,
+    show_dimensions: bool = True,
+) -> dict[str, Any]:
+    """Draw a detailed SENCICO door or window symbol (swing/double/sliding/high-window dashed) + technical code/dims."""
+    o_kind = str(opening.get("kind", "door")).lower()
+    o_style = str(opening.get("style", opening.get("opening_type", ""))).lower()
+    o_width = max(0.05, o_end - o_start)
+    o_height = float(opening.get("height_m") or (1.20 if o_kind == "window" else 2.10))
+    o_sill = float(opening.get("sill_m") or (1.00 if o_kind == "window" else 0.0))
+    lbl_code = str(opening.get("code") or default_code).upper()
+    o_mid = (o_start + o_end) / 2.0
+
+    def pt(along: float, perp: float) -> tuple[float, float]:
+        return (x1 + ux * along + nx * perp, y1 + uy * along + ny * perp)
+
+    if o_kind == "window":
+        is_high = o_style in ("high", "alta", "ventana_alta") or o_sill >= 1.50
+        layer = "A-PROYECCION" if is_high else "A-PUERTAS-VENTANAS"
+        attribs: dict[str, Any] = {"layer": layer}
+        if is_high:
+            attribs["linetype"] = "DASHED"
+
+        # Outer sill/frame box
+        frame = [
+            pt(o_start, -half_t),
+            pt(o_end, -half_t),
+            pt(o_end, half_t),
+            pt(o_start, half_t),
+            pt(o_start, -half_t),
+        ]
+        msp.add_lwpolyline(frame, dxfattribs=attribs)
+
+        if o_style in ("sliding", "corrediza") and not is_high:
+            # Two overlapping sliding sash panes
+            msp.add_line(pt(o_start, half_t * 0.22), pt(o_mid + 0.04, half_t * 0.22), dxfattribs=attribs)
+            msp.add_line(pt(o_mid - 0.04, -half_t * 0.22), pt(o_end, -half_t * 0.22), dxfattribs=attribs)
+        else:
+            # Double glass pane lines
+            for off in (-half_t * 0.22, half_t * 0.22):
+                msp.add_line(pt(o_start, off), pt(o_end, off), dxfattribs=attribs)
+
+        # SENCICO technical label: V-1 (+ 1.50x1.20/h=1.00)
+        tx, ty = pt(o_mid, -(half_t + 0.14))
+        t_code = msp.add_text(lbl_code, height=0.058, dxfattribs={"layer": "A-TEXTO"})
+        t_code.set_placement((tx, ty), align=TextEntityAlignment.MIDDLE_CENTER)
+        if show_dimensions and o_width >= 0.65:
+            dx_sub, dy_sub = pt(o_mid, -(half_t + 0.23))
+            dim_txt = f"{o_width:.2f}x{o_height:.2f}/h={o_sill:.2f}"
+            t_dim = msp.add_text(dim_txt, height=0.038, dxfattribs={"layer": "A-COTAS"})
+            t_dim.set_placement((dx_sub, dy_sub), align=TextEntityAlignment.MIDDLE_CENTER)
+        return {"kind": "window", "code": lbl_code, "is_high_window": is_high, "layer": layer}
+
+    # --- DOORS (swing 1-leaf, double-leaf, sliding/mampara) ---
+    jamb = min(0.045, o_width * 0.08)
+    # Draw crisp left & right door jambs
+    for j_start, j_end in ((o_start, o_start + jamb), (o_end - jamb, o_end)):
+        j_poly = [pt(j_start, -half_t), pt(j_end, -half_t), pt(j_end, half_t), pt(j_start, half_t), pt(j_start, -half_t)]
+        msp.add_lwpolyline(j_poly, dxfattribs={"layer": "A-PUERTAS-VENTANAS"})
+
+    if o_style in ("sliding", "corrediza", "mampara"):
+        # Overlapping sliding panels + directional arrows
+        msp.add_line(pt(o_start + jamb, half_t * 0.28), pt(o_mid + 0.05, half_t * 0.28), dxfattribs={"layer": "A-PUERTAS-VENTANAS"})
+        msp.add_line(pt(o_mid - 0.05, -half_t * 0.28), pt(o_end - jamb, -half_t * 0.28), dxfattribs={"layer": "A-PUERTAS-VENTANAS"})
+        # Subtle dashed threshold line
+        msp.add_line(pt(o_start, -half_t), pt(o_end, -half_t), dxfattribs={"layer": "A-PROYECCION", "linetype": "DASHED"})
+        tx, ty = pt(o_mid, half_t + 0.16)
+    elif o_style in ("double", "doble", "doble_hoja") or o_width >= 1.45:
+        # Two opposing 90-degree door leaves meeting at center
+        leaf_w = max(0.20, (o_width - 2.0 * jamb) / 2.0)
+        h_left = pt(o_start + jamb, half_t)
+        h_right = pt(o_end - jamb, half_t)
+        msp.add_line(h_left, pt(o_start + jamb, half_t + leaf_w), dxfattribs={"layer": "A-PUERTAS-VENTANAS"})
+        msp.add_line(h_right, pt(o_end - jamb, half_t + leaf_w), dxfattribs={"layer": "A-PUERTAS-VENTANAS"})
+        base_ang = math.degrees(math.atan2(uy, ux))
+        msp.add_arc(center=h_left, radius=leaf_w, start_angle=base_ang, end_angle=base_ang + 90.0, dxfattribs={"layer": "A-PUERTAS-VENTANAS"})
+        msp.add_arc(center=h_right, radius=leaf_w, start_angle=base_ang + 90.0, end_angle=base_ang + 180.0, dxfattribs={"layer": "A-PUERTAS-VENTANAS"})
+        tx, ty = pt(o_mid, half_t + leaf_w * 0.55)
+    else:
+        # Standard single-leaf swing door (left or right hinge, inward/outward)
+        swing_sign = -1.0 if str(opening.get("swing_side", "inward")).lower() in ("out", "outward", "exterior") else 1.0
+        hinge_right = str(opening.get("hinge", "left")).lower() in ("right", "derecha")
+        leaf_w = max(0.20, o_width - 2.0 * jamb)
+        base_ang = math.degrees(math.atan2(uy, ux))
+        if hinge_right:
+            hinge = pt(o_end - jamb, half_t * swing_sign)
+            tip = pt(o_end - jamb, half_t * swing_sign + leaf_w * swing_sign)
+            msp.add_line(hinge, tip, dxfattribs={"layer": "A-PUERTAS-VENTANAS"})
+            a0, a1 = (base_ang + 90.0, base_ang + 180.0) if swing_sign > 0 else (base_ang + 180.0, base_ang + 270.0)
+            msp.add_arc(center=hinge, radius=leaf_w, start_angle=a0, end_angle=a1, dxfattribs={"layer": "A-PUERTAS-VENTANAS"})
+        else:
+            hinge = pt(o_start + jamb, half_t * swing_sign)
+            tip = pt(o_start + jamb, half_t * swing_sign + leaf_w * swing_sign)
+            msp.add_line(hinge, tip, dxfattribs={"layer": "A-PUERTAS-VENTANAS"})
+            a0, a1 = (base_ang, base_ang + 90.0) if swing_sign > 0 else (base_ang - 90.0, base_ang)
+            msp.add_arc(center=hinge, radius=leaf_w, start_angle=a0, end_angle=a1, dxfattribs={"layer": "A-PUERTAS-VENTANAS"})
+        tx, ty = pt(o_mid, (half_t + leaf_w * 0.45) * swing_sign)
+
+    t_code = msp.add_text(lbl_code, height=0.058, dxfattribs={"layer": "A-TEXTO"})
+    t_code.set_placement((tx, ty), align=TextEntityAlignment.MIDDLE_CENTER)
+    if show_dimensions and o_width >= 0.65:
+        t_dim = msp.add_text(f"{o_width:.2f}x{o_height:.2f}", height=0.038, dxfattribs={"layer": "A-COTAS"})
+        t_dim.set_placement((tx, ty - 0.085), align=TextEntityAlignment.MIDDLE_CENTER)
+
+    return {"kind": "door", "style": o_style or "swing", "code": lbl_code}
+
+
+def draw_sencico_stair_2d(
+    msp: Any,
+    stair_spec: dict[str, Any],
+) -> dict[str, Any]:
+    """Draw a SENCICO-compliant 2D architectural stair in plan (`straight`, `L`, or `U`).
+
+    Includes:
+      - Solid lines (`A-MOBILIARIO`) for treads below cut height (`step <= cut_step`, ~1.20 m)
+      - Diagonal double break/cut line (`A-DETALLES`) across `cut_step`
+      - Dashed lines (`A-PROYECCION`, `DASHED`) for projected upper treads above cut height
+      - Sequential step numbering (`1, 2, 3... N`)
+      - Centerline walking path with start dot, arrowhead, and `SUBE` / `BAJA` label
+    """
+    shape = str(stair_spec.get("shape", "straight")).strip().upper()
+    ox = float(stair_spec.get("x", 0.0))
+    oy = float(stair_spec.get("y", 0.0))
+    width_m = max(0.75, float(stair_spec.get("width_m", 1.00)))
+    tread_m = max(0.22, float(stair_spec.get("tread_m", 0.25)))
+    riser_count = max(4, int(stair_spec.get("riser_count", 16)))
+    cut_step = max(2, min(riser_count - 1, int(stair_spec.get("cut_step", min(7, riser_count // 2)))))
+    rot_deg = float(stair_spec.get("rotation_deg", 0.0))
+    dir_label = str(stair_spec.get("direction_label", "SUBE")).strip().upper()
+    start_num = int(stair_spec.get("start_number", 1))
+    well_m = max(0.05, float(stair_spec.get("well_m", 0.10)))
+
+    rad = math.radians(rot_deg)
+    ca, sa = math.cos(rad), math.sin(rad)
+
+    def xform(lx: float, ly: float) -> tuple[float, float]:
+        return (round(ox + lx * ca - ly * sa, 4), round(oy + lx * sa + ly * ca, 4))
+
+    def draw_seg(p0: tuple[float, float], p1: tuple[float, float], dashed: bool = False, layer: str | None = None) -> None:
+        if dashed:
+            msp.add_line(xform(*p0), xform(*p1), dxfattribs={"layer": layer or "A-PROYECCION", "linetype": "DASHED"})
+        else:
+            msp.add_line(xform(*p0), xform(*p1), dxfattribs={"layer": layer or "A-MOBILIARIO"})
+
+    def draw_step_num(lx: float, ly: float, num: int) -> None:
+        t = msp.add_text(str(num), height=0.052, dxfattribs={"layer": "A-TEXTO"})
+        t.set_placement(xform(lx, ly), align=TextEntityAlignment.MIDDLE_CENTER)
+
+    def draw_cut_break_line(x_left: float, x_right: float, y_cut: float) -> None:
+        # SENCICO diagonal double break line with slight slope across flight width
+        dy_diag = tread_m * 0.65
+        for off in (-0.022, 0.022):
+            p_a = (x_left - 0.04, y_cut - dy_diag * 0.5 + off)
+            p_b = (x_right + 0.04, y_cut + dy_diag * 0.5 + off)
+            msp.add_line(xform(*p_a), xform(*p_b), dxfattribs={"layer": "A-DETALLES"})
+
+    def draw_arrow_head(tip: tuple[float, float], ux: float, uy: float, size: float = 0.14) -> None:
+        nx, ny = -uy, ux
+        p_tip = tip
+        p_l = (tip[0] - ux * size + nx * size * 0.45, tip[1] - uy * size + ny * size * 0.45)
+        p_r = (tip[0] - ux * size - nx * size * 0.45, tip[1] - uy * size - ny * size * 0.45)
+        msp.add_line(xform(*p_tip), xform(*p_l), dxfattribs={"layer": "A-DETALLES"})
+        msp.add_line(xform(*p_tip), xform(*p_r), dxfattribs={"layer": "A-DETALLES"})
+
+    dashed_count = 0
+    solid_count = 0
+    walk_pts: list[tuple[float, float]] = []
+
+    if shape == "U":
+        n1 = max(2, riser_count // 2)
+        n2 = max(2, riser_count - n1)
+        len1 = n1 * tread_m
+        len2 = n2 * tread_m
+        land_y0 = max(len1, len2)
+        land_d = width_m
+        total_w = 2.0 * width_m + well_m
+
+        # Flight 1 (x in [0, width_m], going +Y from 0 to len1)
+        for i in range(n1 + 1):
+            y_i = i * tread_m
+            is_dash = i > cut_step
+            draw_seg((0.0, y_i), (width_m, y_i), dashed=is_dash)
+            if i < n1:
+                step_no = start_num + i
+                draw_step_num(width_m * 0.28, y_i + tread_m * 0.5, step_no)
+                if is_dash:
+                    dashed_count += 1
+                else:
+                    solid_count += 1
+        # Flight 1 stringers (split at cut_step)
+        y_cut1 = min(cut_step, n1) * tread_m
+        for sx in (0.0, width_m):
+            draw_seg((sx, 0.0), (sx, y_cut1), dashed=False)
+            if y_cut1 < land_y0:
+                draw_seg((sx, y_cut1), (sx, land_y0), dashed=True)
+
+        # Landing box (top, projected dashed if cut_step < n1)
+        land_dash = cut_step < n1
+        draw_seg((0.0, land_y0), (0.0, land_y0 + land_d), dashed=land_dash)
+        draw_seg((0.0, land_y0 + land_d), (total_w, land_y0 + land_d), dashed=land_dash)
+        draw_seg((total_w, land_y0 + land_d), (total_w, land_y0), dashed=land_dash)
+        draw_seg((width_m, land_y0), (width_m + well_m, land_y0), dashed=land_dash)
+
+        # Flight 2 (x in [width_m + well_m, total_w], returning -Y from land_y0 down to land_y0 - len2)
+        fx2_0 = width_m + well_m
+        fx2_1 = total_w
+        for j in range(n2 + 1):
+            step_idx = n1 + j
+            y_j = land_y0 - j * tread_m
+            is_dash = step_idx > cut_step
+            draw_seg((fx2_0, y_j), (fx2_1, y_j), dashed=is_dash)
+            if j < n2:
+                step_no = start_num + n1 + j
+                draw_step_num(fx2_0 + width_m * 0.72, y_j - tread_m * 0.5, step_no)
+                if is_dash:
+                    dashed_count += 1
+                else:
+                    solid_count += 1
+        draw_seg((fx2_0, land_y0), (fx2_0, land_y0 - len2), dashed=(n1 + 1 > cut_step))
+        draw_seg((fx2_1, land_y0), (fx2_1, land_y0 - len2), dashed=(n1 + 1 > cut_step))
+
+        # Cut break line on flight 1 (or flight 2)
+        if cut_step <= n1:
+            draw_cut_break_line(0.0, width_m, cut_step * tread_m)
+        else:
+            draw_cut_break_line(fx2_0, fx2_1, land_y0 - (cut_step - n1) * tread_m)
+
+        # Walk centerline + start circle + arrowhead + SUBE label
+        c1x = width_m * 0.58
+        c2x = fx2_0 + width_m * 0.42
+        walk_pts = [(c1x, tread_m * 0.5), (c1x, land_y0 + land_d * 0.5), (c2x, land_y0 + land_d * 0.5), (c2x, land_y0 - len2 + tread_m * 0.5)]
+        msp.add_circle(xform(*walk_pts[0]), radius=0.045, dxfattribs={"layer": "A-DETALLES"})
+        for pa, pb in zip(walk_pts[:-1], walk_pts[1:]):
+            msp.add_line(xform(*pa), xform(*pb), dxfattribs={"layer": "A-DETALLES"})
+        draw_arrow_head(walk_pts[-1], 0.0, -1.0)
+        t_dir = msp.add_text(dir_label, height=0.065, dxfattribs={"layer": "A-TEXTO"})
+        t_dir.set_placement(xform(width_m * 0.5, -0.14), align=TextEntityAlignment.MIDDLE_CENTER)
+
+    elif shape == "L":
+        n1 = max(2, riser_count // 2)
+        n2 = max(2, riser_count - n1)
+        len1 = n1 * tread_m
+        len2 = n2 * tread_m
+
+        # Flight 1 (+Y)
+        for i in range(n1 + 1):
+            y_i = i * tread_m
+            is_dash = i > cut_step
+            draw_seg((0.0, y_i), (width_m, y_i), dashed=is_dash)
+            if i < n1:
+                draw_step_num(width_m * 0.28, y_i + tread_m * 0.5, start_num + i)
+                if is_dash:
+                    dashed_count += 1
+                else:
+                    solid_count += 1
+        y_cut1 = min(cut_step, n1) * tread_m
+        for sx in (0.0, width_m):
+            draw_seg((sx, 0.0), (sx, y_cut1), dashed=False)
+            if y_cut1 < len1:
+                draw_seg((sx, y_cut1), (sx, len1), dashed=True)
+
+        # Corner landing [0..width_m] x [len1..len1+width_m]
+        land_dash = cut_step < n1
+        draw_seg((0.0, len1), (0.0, len1 + width_m), dashed=land_dash)
+        draw_seg((0.0, len1 + width_m), (width_m, len1 + width_m), dashed=land_dash)
+
+        # Flight 2 (+X from x=width_m to width_m + len2, y in [len1, len1 + width_m])
+        for j in range(n2 + 1):
+            step_idx = n1 + j
+            x_j = width_m + j * tread_m
+            is_dash = step_idx > cut_step
+            draw_seg((x_j, len1), (x_j, len1 + width_m), dashed=is_dash)
+            if j < n2:
+                draw_step_num(x_j + tread_m * 0.5, len1 + width_m * 0.28, start_num + n1 + j)
+                if is_dash:
+                    dashed_count += 1
+                else:
+                    solid_count += 1
+        draw_seg((width_m, len1), (width_m + len2, len1), dashed=(n1 + 1 > cut_step))
+        draw_seg((width_m, len1 + width_m), (width_m + len2, len1 + width_m), dashed=(n1 + 1 > cut_step))
+
+        if cut_step <= n1:
+            draw_cut_break_line(0.0, width_m, cut_step * tread_m)
+        else:
+            x_c = width_m + (cut_step - n1) * tread_m
+            for off in (-0.022, 0.022):
+                msp.add_line(xform(x_c - tread_m * 0.3 + off, len1 - 0.04), xform(x_c + tread_m * 0.3 + off, len1 + width_m + 0.04), dxfattribs={"layer": "A-DETALLES"})
+
+        walk_pts = [(width_m * 0.55, tread_m * 0.5), (width_m * 0.55, len1 + width_m * 0.55), (width_m + len2 - tread_m * 0.5, len1 + width_m * 0.55)]
+        msp.add_circle(xform(*walk_pts[0]), radius=0.045, dxfattribs={"layer": "A-DETALLES"})
+        for pa, pb in zip(walk_pts[:-1], walk_pts[1:]):
+            msp.add_line(xform(*pa), xform(*pb), dxfattribs={"layer": "A-DETALLES"})
+        draw_arrow_head(walk_pts[-1], 1.0, 0.0)
+        t_dir = msp.add_text(dir_label, height=0.065, dxfattribs={"layer": "A-TEXTO"})
+        t_dir.set_placement(xform(width_m * 0.5, -0.14), align=TextEntityAlignment.MIDDLE_CENTER)
+
+    else:
+        # STRAIGHT single flight along +Y
+        total_len = riser_count * tread_m
+        for i in range(riser_count + 1):
+            y_i = i * tread_m
+            is_dash = i > cut_step
+            draw_seg((0.0, y_i), (width_m, y_i), dashed=is_dash)
+            if i < riser_count:
+                draw_step_num(width_m * 0.26, y_i + tread_m * 0.5, start_num + i)
+                if is_dash:
+                    dashed_count += 1
+                else:
+                    solid_count += 1
+
+        y_cut = cut_step * tread_m
+        for sx in (0.0, width_m):
+            draw_seg((sx, 0.0), (sx, y_cut), dashed=False)
+            draw_seg((sx, y_cut), (sx, total_len), dashed=True)
+
+        draw_cut_break_line(0.0, width_m, y_cut)
+
+        cx = width_m * 0.58
+        walk_pts = [(cx, tread_m * 0.5), (cx, total_len - tread_m * 0.5)]
+        msp.add_circle(xform(*walk_pts[0]), radius=0.045, dxfattribs={"layer": "A-DETALLES"})
+        msp.add_line(xform(*walk_pts[0]), xform(*walk_pts[1]), dxfattribs={"layer": "A-DETALLES"})
+        draw_arrow_head(walk_pts[1], 0.0, 1.0)
+        t_dir = msp.add_text(dir_label, height=0.065, dxfattribs={"layer": "A-TEXTO"})
+        t_dir.set_placement(xform(width_m * 0.5, -0.14), align=TextEntityAlignment.MIDDLE_CENTER)
+
+    return {
+        "shape": shape,
+        "riser_count": riser_count,
+        "cut_step": cut_step,
+        "solid_treads": solid_count,
+        "dashed_treads": dashed_count,
+        "direction_label": dir_label,
+    }
+

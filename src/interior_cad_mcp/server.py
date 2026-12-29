@@ -1109,6 +1109,10 @@ def acad_build_master_project_dwg(
     floor_finish_note: str = "Piso laminado / porcelanato",
     npt_level: str = "+0.00",
     include_structural_axes: bool = True,
+    three_tier_dims: bool = True,
+    rooms: list[dict[str, Any]] | None = None,
+    stairs: list[dict[str, Any]] | None = None,
+    run_overkill_join: bool = True,
     finishes_schedule: list[dict[str, str]] | None = None,
     use_sketchup_section_planes: bool = False,
     section_plane_names: list[str] | None = None,
@@ -1121,10 +1125,10 @@ def acad_build_master_project_dwg(
     open_in_autocad: bool = True,
     export_pdf: bool = True,
 ) -> str:
-    """Build ONE SENCICO studio-grade architectural .dwg containing Model Space + 1 to 4 Paper Space Layout sheets (v1.2.0).
+    """Build ONE SENCICO studio-grade architectural .dwg containing Model Space + 1 to 4 Paper Space Layout sheets (v1.8.0).
 
-    Primary Layout (`A-01_LAMINA`): Planta Amoblada (with SENCICO N.P.T. marker, P-1/V-1 tags, structural axes 1-2/A-B, solid black poché) + Cortes A-A'/B-B' (with N.P.T./N.T.T. datum triangles) + optional Cuadro de Acabados.
-    Set `use_sketchup_section_planes=True` (optionally passing `section_plane_names`) to extract true analytical cut contours + parallel-projected background geometry directly from SketchUp 2025 `SectionPlane` objects!
+    Primary Layout (`A-01_LAMINA`): Planta Amoblada (3-tier SENCICO dims: walls/openings + structural axes/columns + total, dynamic axes 1..N/A..Z, multi-room `rooms=[{name, x, y, npt, area_m2, finish}]`, detailed doors/windows incl. dashed high windows, SENCICO `stairs=[{shape, x, y, width_m, tread_m, riser_count, cut_step, direction_label}]`, solid black poché) + HLR-cleaned Cortes A-A'/B-B' + automatic analytical OVERKILL + JOIN (`LWPOLYLINE`) cleanup!
+    Set `use_sketchup_section_planes=True` to extract true analytical cut contours + HLR-cleaned parallel-projected background geometry directly from SketchUp 2025 `SectionPlane` objects.
     Set `output_dir_override` to save `.dwg`, `.dxf`, `.pdf`, and QA PNGs directly inside an existing project folder.
     Optional `extra_sheets`: `"ceiling"` (`A-02`), `"carpentry"` (`A-03`), `"safety"` (`S-01`).
     """
@@ -1230,6 +1234,10 @@ def acad_build_master_project_dwg(
         npt_level=npt_level,
         include_structural_axes=include_structural_axes,
         finishes_schedule=finishes_schedule,
+        three_tier_dims=three_tier_dims,
+        rooms=rooms,
+        stairs=stairs,
+        run_overkill_join=run_overkill_join,
     )
 
     out: dict[str, Any] = {"master_sheet": build_res}
@@ -1386,7 +1394,7 @@ def acad_live_action(
     paper_size: str = "A3",
     layout_name: str | None = None,
 ) -> str:
-    """Control live AutoCAD 2024 on Windows (COM with anti-busy retry). `action`: `open`, `insert`, `save_dwg`, `export_pdf`, or `send_command`."""
+    """Control live AutoCAD 2024 on Windows (COM with anti-busy retry). `action`: `open`, `insert`, `save_dwg`, `export_pdf`, `send_command`, or `overkill_purge`."""
     act = action.strip().lower()
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     if act == "open":
@@ -1420,7 +1428,9 @@ def acad_live_action(
         if not command:
             raise ValueError("action='send_command' requires command.")
         return _as_json(acad.send_command_live(command))
-    raise ValueError(f"Unknown acad_live_action '{action}'. Use: open, insert, save_dwg, export_pdf, send_command.")
+    if act in ("overkill_purge", "overkill", "purge"):
+        return _as_json(acad.overkill_and_purge_live())
+    raise ValueError(f"Unknown acad_live_action '{action}'. Use: open, insert, save_dwg, export_pdf, send_command, overkill_purge.")
 
 
 @mcp.tool()

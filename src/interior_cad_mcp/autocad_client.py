@@ -752,6 +752,9 @@ class AutoCADClient:
             t_sub = msp.add_text(subtitle.upper(), height=0.075, dxfattribs={"layer": "A-TEXTO"})
             t_sub.set_placement((mid_u, min_v - 0.65), align=TextEntityAlignment.MIDDLE_CENTER)
 
+        from .cad_cleanup import cleanup_modelspace_lines
+
+        cleanup_stats = cleanup_modelspace_lines(msp, tol=0.002, join=True)
         doc.saveas(str(dxf_path))
         return {
             "dxf_path": str(dxf_path),
@@ -760,6 +763,7 @@ class AutoCADClient:
             "items_drawn": len(items),
             "segments_drawn": segments_drawn,
             "dimensions": dims_drawn,
+            "cleanup_stats": cleanup_stats,
         }
 
     def add_sheet_title_block_dxf(
@@ -1066,3 +1070,22 @@ class AutoCADClient:
         cmd = command if command.endswith((" ", "\n")) else f"{command}\n"
         _com_retry(lambda: doc.SendCommand(cmd))
         return {"active_document": doc.Name, "sent": command}
+
+    def overkill_and_purge_live(self) -> dict[str, Any]:
+        """Run AutoCAD native `-OVERKILL` + `-PURGE` + `AUDIT` on the active DWG via COM."""
+        app = self._get_com_app()
+        doc = _com_retry(lambda: app.ActiveDocument)
+        # Switch to Model Space cleanly before running OVERKILL on all entities
+        try:
+            doc.ActiveSpace = 1  # acModelSpace
+        except Exception:
+            pass
+        _com_retry(lambda: doc.SendCommand("_-OVERKILL _ALL \n_DONE\n"))
+        time.sleep(0.4)
+        _com_retry(lambda: doc.SendCommand("_-PURGE _ALL * _N\n"))
+        time.sleep(0.3)
+        _com_retry(lambda: doc.SendCommand("_AUDIT _Y\n"))
+        return {
+            "active_document": doc.Name,
+            "commands_executed": ["_-OVERKILL _ALL _DONE", "_-PURGE _ALL * _N", "_AUDIT _Y"],
+        }

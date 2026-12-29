@@ -35,7 +35,7 @@ BRAND_DIR.mkdir(parents=True, exist_ok=True)
 
 db = PortalDB(DATA_DIR / "portal.db")
 
-app = FastAPI(title="Interior CAD 3D Studio Portal", version="1.7.0", docs_url=None, redoc_url=None)
+app = FastAPI(title="Interior CAD 3D Studio Portal", version="1.8.0", docs_url=None, redoc_url=None)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 ADMIN_COOKIE = "icp_admin_sess"
@@ -92,7 +92,7 @@ def _branding_payload() -> dict[str, Any]:
 
 @app.get("/health")
 def health() -> dict[str, Any]:
-    return {"status": "ok", "version": "1.7.0"}
+    return {"status": "ok", "version": "1.8.0"}
 
 
 @app.get("/", response_class=HTMLResponse)

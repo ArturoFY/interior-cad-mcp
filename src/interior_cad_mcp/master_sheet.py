@@ -33,6 +33,9 @@ from .autocad_client import (
 from .cad_blocks import (
     classify_furniture_block,
     draw_cuadro_de_acabados,
+    draw_room_annotation_2d,
+    draw_sencico_opening_2d,
+    draw_sencico_stair_2d,
     ensure_arch_2d_blocks,
     load_or_create_dxf_document,
     place_axis_bubble,
@@ -40,6 +43,7 @@ from .cad_blocks import (
     place_level_marker_plan,
     place_level_marker_section,
 )
+from .cad_cleanup import cleanup_modelspace_lines
 
 STANDARD_SCALES = [10, 20, 25, 40, 50, 75, 100, 125, 150, 200, 250]
 
@@ -117,6 +121,50 @@ def _dedupe_sorted_breaks(vals: list[float], tol: float = 0.04) -> list[float]:
     return out
 
 
+def _extract_structural_axes(
+    walls: list[dict[str, Any]],
+    furniture: list[dict[str, Any]],
+    min_x: float,
+    min_y: float,
+    max_x: float,
+    max_y: float,
+    tol: float = 0.22,
+) -> tuple[list[float], list[float]]:
+    """Detect structural X (1, 2, 3...) and Y (A, B, C...) axis centerlines from walls and columns."""
+    raw_x: list[float] = [min_x + 0.075, max_x - 0.075]
+    raw_y: list[float] = [min_y + 0.075, max_y - 0.075]
+
+    for w in walls:
+        x1, y1, x2, y2 = w.get("x1"), w.get("y1"), w.get("x2"), w.get("y2")
+        if None not in (x1, y1, x2, y2):
+            x1, y1, x2, y2 = float(x1), float(y1), float(x2), float(y2)
+            if abs(x2 - x1) < 0.08 and abs(y2 - y1) >= 0.40:
+                raw_x.append((x1 + x2) / 2.0)
+            elif abs(y2 - y1) < 0.08 and abs(x2 - x1) >= 0.40:
+                raw_y.append((y1 + y2) / 2.0)
+        elif w.get("bbox_2d"):
+            bb = w["bbox_2d"]
+            bw = float(bb["max_x"]) - float(bb["min_x"])
+            bd = float(bb["max_y"]) - float(bb["min_y"])
+            if bw <= 0.40 and bd >= 0.40:
+                raw_x.append((float(bb["min_x"]) + float(bb["max_x"])) / 2.0)
+            elif bd <= 0.40 and bw >= 0.40:
+                raw_y.append((float(bb["min_y"]) + float(bb["max_y"])) / 2.0)
+
+    # Also pick up explicit columns / structural piers (COLUMNA, PLACA, PILAR)
+    for item in furniture:
+        comb = f"{item.get('name', '')} {item.get('tag', '')}".upper()
+        if any(kw in comb for kw in ("COLUMNA", "COLUMN", "PLACA", "PILAR")):
+            bb = item.get("bbox_2d")
+            if bb and all(k in bb for k in ("min_x", "max_x", "min_y", "max_y")):
+                raw_x.append((float(bb["min_x"]) + float(bb["max_x"])) / 2.0)
+                raw_y.append((float(bb["min_y"]) + float(bb["max_y"])) / 2.0)
+
+    axes_x = _dedupe_sorted_breaks(raw_x, tol=tol)
+    axes_y = _dedupe_sorted_breaks(raw_y, tol=tol)
+    return axes_x, axes_y
+
+
 def _add_double_dim_chain_horizontal(
     msp: Any,
     breaks: list[float],
@@ -185,6 +233,105 @@ def _add_double_dim_chain_vertical(
     return count + 1
 
 
+def _add_triple_dim_chain_horizontal(
+    msp: Any,
+    partial_breaks: list[float],
+    axis_breaks: list[float],
+    ref_y: float,
+    tier1_offset: float,
+    tier2_offset: float,
+    tier3_offset: float,
+) -> int:
+    """Add SENCICO 3-tier horizontal dimensions: (1) Walls/Openings, (2) Structural Axes/Columns, (3) Overall Total."""
+    pts = _dedupe_sorted_breaks(partial_breaks)
+    axes = _dedupe_sorted_breaks(axis_breaks, tol=0.20)
+    if len(pts) < 2:
+        return 0
+    count = 0
+    # Tier 1: Partial walls & openings
+    if len(pts) > 2:
+        for a, b in zip(pts[:-1], pts[1:]):
+            d = msp.add_aligned_dim(
+                p1=(a, ref_y),
+                p2=(b, ref_y),
+                distance=tier1_offset,
+                dimstyle=ARCH_DIMSTYLE_NAME,
+                dxfattribs={"layer": "A-COTAS"},
+            )
+            d.render()
+            count += 1
+    # Tier 2: Structural Axis-to-Axis (Columns / Load-bearing walls)
+    if len(axes) >= 2:
+        for a, b in zip(axes[:-1], axes[1:]):
+            d = msp.add_aligned_dim(
+                p1=(a, ref_y),
+                p2=(b, ref_y),
+                distance=tier2_offset,
+                dimstyle=ARCH_DIMSTYLE_NAME,
+                dxfattribs={"layer": "A-COTAS"},
+            )
+            d.render()
+            count += 1
+    # Tier 3: Overall total building span
+    d_tot = msp.add_aligned_dim(
+        p1=(pts[0], ref_y),
+        p2=(pts[-1], ref_y),
+        distance=tier3_offset,
+        dimstyle=ARCH_DIMSTYLE_NAME,
+        dxfattribs={"layer": "A-COTAS"},
+    )
+    d_tot.render()
+    return count + 1
+
+
+def _add_triple_dim_chain_vertical(
+    msp: Any,
+    partial_breaks: list[float],
+    axis_breaks: list[float],
+    ref_x: float,
+    tier1_offset: float,
+    tier2_offset: float,
+    tier3_offset: float,
+) -> int:
+    """Add SENCICO 3-tier vertical dimensions: (1) Walls/Openings, (2) Structural Axes/Columns, (3) Overall Total."""
+    pts = _dedupe_sorted_breaks(partial_breaks)
+    axes = _dedupe_sorted_breaks(axis_breaks, tol=0.20)
+    if len(pts) < 2:
+        return 0
+    count = 0
+    if len(pts) > 2:
+        for a, b in zip(pts[:-1], pts[1:]):
+            d = msp.add_aligned_dim(
+                p1=(ref_x, a),
+                p2=(ref_x, b),
+                distance=tier1_offset,
+                dimstyle=ARCH_DIMSTYLE_NAME,
+                dxfattribs={"layer": "A-COTAS"},
+            )
+            d.render()
+            count += 1
+    if len(axes) >= 2:
+        for a, b in zip(axes[:-1], axes[1:]):
+            d = msp.add_aligned_dim(
+                p1=(ref_x, a),
+                p2=(ref_x, b),
+                distance=tier2_offset,
+                dimstyle=ARCH_DIMSTYLE_NAME,
+                dxfattribs={"layer": "A-COTAS"},
+            )
+            d.render()
+            count += 1
+    d_tot = msp.add_aligned_dim(
+        p1=(ref_x, pts[0]),
+        p2=(ref_x, pts[-1]),
+        distance=tier3_offset,
+        dimstyle=ARCH_DIMSTYLE_NAME,
+        dxfattribs={"layer": "A-COTAS"},
+    )
+    d_tot.render()
+    return count + 1
+
+
 def _draw_minimalist_section_line(
     msp: Any,
     min_x: float,
@@ -207,7 +354,7 @@ def _draw_minimalist_section_line(
     lbl_start = parts[0] if parts else "A"
     lbl_end = parts[1] if len(parts) > 1 else f"{lbl_start}'"
 
-    ext = 0.95  # Extend cleanly past both exterior dimension chains
+    ext = 1.18  # Extend cleanly past all 3 exterior dimension chains
     tri_h = 0.14
     tri_w = 0.14
 
@@ -260,8 +407,11 @@ def _draw_plan_in_modelspace(
     use_clean_2d_blocks: bool = True,
     npt_level: str = "+0.00",
     include_structural_axes: bool = True,
+    three_tier_dims: bool = True,
+    rooms: list[dict[str, Any]] | None = None,
+    stairs: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Draw the SENCICO studio-grade flat 2D floorplan with SOLID black walls, N.P.T., vano tags, axes, and 2-tier dims."""
+    """Draw the SENCICO studio-grade flat 2D floorplan with SOLID black walls, multi-room N.P.T., detailed openings, stairs, dynamic axes, and 3-tier dims."""
     walls = plan_data.get("walls") or []
     furniture = plan_data.get("furniture") or []
     overall = plan_data.get("overall_bounds_2d") or {
@@ -284,6 +434,7 @@ def _draw_plan_in_modelspace(
     openings_drawn = 0
     detail_segments = 0
     blocks_inserted = 0
+    stairs_drawn = 0
     door_idx = 0
     window_idx = 0
 
@@ -345,40 +496,28 @@ def _draw_plan_in_modelspace(
                     else:
                         right_breaks.extend([oy0, oy1])
 
-                o_kind = op.get("kind", "door")
-                o_width = max(0.05, o_end - o_start)
-                o_mid = (o_start + o_end) / 2.0
+                o_kind = str(op.get("kind", "door")).lower()
                 if o_kind == "window":
                     window_idx += 1
-                    w_poly = _wall_rect_poly(x1, y1, ux, uy, nx, ny, o_start, o_end, half_t)
-                    msp.add_lwpolyline(w_poly, dxfattribs={"layer": "A-PUERTAS-VENTANAS"})
-                    for off in (-half_t * 0.22, half_t * 0.22):
-                        p_a = (x1 + ux * o_start + nx * off, y1 + uy * o_start + ny * off)
-                        p_b = (x1 + ux * o_end + nx * off, y1 + uy * o_end + ny * off)
-                        msp.add_line(p_a, p_b, dxfattribs={"layer": "A-PUERTAS-VENTANAS"})
-                    lbl_code = str(op.get("code") or f"V-{window_idx}")
-                    tx = x1 + ux * o_mid - nx * (half_t + 0.14)
-                    ty = y1 + uy * o_mid - ny * (half_t + 0.14)
-                    t_op = msp.add_text(lbl_code, height=0.06, dxfattribs={"layer": "A-TEXTO"})
-                    t_op.set_placement((tx, ty), align=TextEntityAlignment.MIDDLE_CENTER)
+                    def_code = f"V-{window_idx}"
                 else:
                     door_idx += 1
-                    hinge = (x1 + ux * o_start + nx * half_t, y1 + uy * o_start + ny * half_t)
-                    leaf_tip = (hinge[0] + nx * o_width, hinge[1] + ny * o_width)
-                    msp.add_line(hinge, leaf_tip, dxfattribs={"layer": "A-PUERTAS-VENTANAS"})
-                    start_ang = math.degrees(math.atan2(uy, ux))
-                    msp.add_arc(
-                        center=hinge,
-                        radius=o_width,
-                        start_angle=start_ang,
-                        end_angle=start_ang + 90.0,
-                        dxfattribs={"layer": "A-PUERTAS-VENTANAS"},
-                    )
-                    lbl_code = str(op.get("code") or f"P-{door_idx}")
-                    tx = hinge[0] + (ux * 0.35 + nx * 0.42) * o_width
-                    ty = hinge[1] + (uy * 0.35 + ny * 0.42) * o_width
-                    t_op = msp.add_text(lbl_code, height=0.06, dxfattribs={"layer": "A-TEXTO"})
-                    t_op.set_placement((tx, ty), align=TextEntityAlignment.MIDDLE_CENTER)
+                    def_code = f"P-{door_idx}"
+                draw_sencico_opening_2d(
+                    msp=msp,
+                    x1=x1,
+                    y1=y1,
+                    ux=ux,
+                    uy=uy,
+                    nx=nx,
+                    ny=ny,
+                    o_start=o_start,
+                    o_end=o_end,
+                    half_t=half_t,
+                    opening=op,
+                    default_code=def_code,
+                    show_dimensions=True,
+                )
                 openings_drawn += 1
                 cursor = max(cursor, o_end)
 
@@ -408,6 +547,12 @@ def _draw_plan_in_modelspace(
                 _add_solid_poche(msp, poly)
             wall_segments += 1
 
+    # Explicit SENCICO stairs (straight / L / U) with step numbering, cut break line, dashed projection & SUBE arrow
+    explicit_stairs = list(stairs or plan_data.get("stairs") or [])
+    for st in explicit_stairs:
+        draw_sencico_stair_2d(msp, st)
+        stairs_drawn += 1
+
     # Furniture in delicate light gray (A-MOBILIARIO) vs medium dark custom carpentry (A-CARPINTERIA)
     furniture_drawn = 0
     for item in furniture:
@@ -419,12 +564,42 @@ def _draw_plan_in_modelspace(
             layer = "A-ILUMINACION"
         elif "VANO" in tag or "PUERTA" in name_up or "VENTANA" in name_up:
             layer = "A-PUERTAS-VENTANAS"
+        elif any(kw in name_up or kw in tag for kw in ("COLUMNA", "COLUMN", "PLACA", "PILAR")):
+            layer = "A-MUROS"
         else:
             layer = "A-MOBILIARIO"
 
         segs = item.get("segments_2d") or []
         poly_raw = item.get("polygon_2d") or []
         bb = item.get("bbox_2d") or {}
+
+        # Auto-replace messy projected SketchUp stair edges with crisp SENCICO stair if no explicit stairs provided
+        is_stair_ent = ("ESCALERA" in name_up or "STAIR" in name_up or "ESCALERA" in tag)
+        if is_stair_ent and use_clean_2d_blocks and not explicit_stairs and bb and all(k in bb for k in ("min_x", "max_x", "min_y", "max_y")):
+            sw = float(bb["max_x"]) - float(bb["min_x"])
+            sd = float(bb["max_y"]) - float(bb["min_y"])
+            if sw >= 0.70 and sd >= 1.20:
+                long_x = sw > sd * 1.15
+                flight_len = sw if long_x else sd
+                flight_w = sd if long_x else sw
+                n_steps = max(5, min(20, int(round(flight_len / 0.25))))
+                draw_sencico_stair_2d(
+                    msp,
+                    {
+                        "shape": "straight",
+                        "x": float(bb["min_x"]) if not long_x else float(bb["min_x"]),
+                        "y": float(bb["min_y"]) if not long_x else float(bb["max_y"]),
+                        "width_m": flight_w,
+                        "tread_m": round(flight_len / n_steps, 3),
+                        "riser_count": n_steps,
+                        "cut_step": min(7, max(3, n_steps // 2)),
+                        "rotation_deg": -90.0 if long_x else 0.0,
+                        "direction_label": "SUBE",
+                    },
+                )
+                stairs_drawn += 1
+                furniture_drawn += 1
+                continue
 
         blk_name = classify_furniture_block(str(item.get("name", "")), tag) if use_clean_2d_blocks else None
         if blk_name and bb and all(k in bb for k in ("min_x", "max_x", "min_y", "max_y")):
@@ -453,6 +628,8 @@ def _draw_plan_in_modelspace(
                 (bb["min_x"], bb["min_y"]),
             ]
             msp.add_lwpolyline(pts, dxfattribs={"layer": layer})
+            if layer == "A-MUROS" and include_wall_poche:
+                _add_solid_poche(msp, pts)
             cx = (bb["min_x"] + bb["max_x"]) / 2.0
             cy = (bb["min_y"] + bb["max_y"]) / 2.0
         else:
@@ -472,50 +649,76 @@ def _draw_plan_in_modelspace(
                     t = msp.add_text(short_name, height=txt_h, dxfattribs={"layer": "A-TEXTO"})
                     t.set_placement((cx, cy), align=TextEntityAlignment.MIDDLE_CENTER)
 
-    # Clean architectural room label + SENCICO N.P.T. symbol + tiny floor finish subtitle
-    mid_x = (min_x + max_x) / 2.0
-    mid_y = (min_y + max_y) / 2.0
-    for sec in sections:
-        if str(sec.get("orientation", "horizontal")).lower() == "horizontal":
-            cut_y = float(sec.get("cut_coord_m", (min_y + max_y) / 2.0))
-            if abs(cut_y - mid_y) < 0.34:
-                mid_y = cut_y + 0.42 if (max_y - cut_y) > 0.85 else cut_y - 0.42
-                break
-    t_room = msp.add_text(room_name.upper(), height=0.11, dxfattribs={"layer": "A-TEXTO"})
-    t_room.set_placement((mid_x, mid_y + 0.08), align=TextEntityAlignment.MIDDLE_CENTER)
-    clean_npt = npt_level.strip() if npt_level and str(npt_level).strip() else "+0.00"
-    npt_label = clean_npt if clean_npt.upper().startswith("N.") else f"N.P.T. {clean_npt}"
-    place_level_marker_plan(msp, mid_x - 0.32, mid_y - 0.08, level_text=npt_label, scale=0.11)
-    if floor_finish_note:
-        t_fin = msp.add_text(floor_finish_note, height=0.046, dxfattribs={"layer": "A-COTAS"})
-        t_fin.set_placement((mid_x, mid_y - 0.22), align=TextEntityAlignment.MIDDLE_CENTER)
+    # Multi-room architectural labels OR single centered room stamp (Name + Area + N.P.T. + Floor finish)
+    rooms_list = list(rooms or plan_data.get("rooms") or [])
+    if rooms_list:
+        for rm in rooms_list:
+            draw_room_annotation_2d(
+                msp=msp,
+                name=str(rm.get("name") or room_name),
+                x=float(rm.get("x", (min_x + max_x) / 2.0)),
+                y=float(rm.get("y", (min_y + max_y) / 2.0)),
+                npt=str(rm.get("npt") or npt_level),
+                area_m2=rm.get("area_m2"),
+                finish=str(rm.get("finish") or ""),
+            )
+    else:
+        mid_x = (min_x + max_x) / 2.0
+        mid_y = (min_y + max_y) / 2.0
+        for sec in sections:
+            if str(sec.get("orientation", "horizontal")).lower() == "horizontal":
+                cut_y = float(sec.get("cut_coord_m", (min_y + max_y) / 2.0))
+                if abs(cut_y - mid_y) < 0.34:
+                    mid_y = cut_y + 0.42 if (max_y - cut_y) > 0.85 else cut_y - 0.42
+                    break
+        t_room = msp.add_text(room_name.upper(), height=0.11, dxfattribs={"layer": "A-TEXTO"})
+        t_room.set_placement((mid_x, mid_y + 0.08), align=TextEntityAlignment.MIDDLE_CENTER)
+        clean_npt = npt_level.strip() if npt_level and str(npt_level).strip() else "+0.00"
+        npt_label = clean_npt if clean_npt.upper().startswith("N.") else f"N.P.T. {clean_npt}"
+        place_level_marker_plan(msp, mid_x - 0.32, mid_y - 0.08, level_text=npt_label, scale=0.11)
+        if floor_finish_note:
+            t_fin = msp.add_text(floor_finish_note, height=0.046, dxfattribs={"layer": "A-COTAS"})
+            t_fin.set_placement((mid_x, mid_y - 0.22), align=TextEntityAlignment.MIDDLE_CENTER)
 
     # SENCICO section cut lines (DASHDOT thick line + filled black triangle + letter)
     for sec in sections:
         _draw_minimalist_section_line(msp, min_x, min_y, max_x, max_y, sec)
 
-    # 2-tier architectural exterior dimension chains on ALL 4 SIDES (partial inner + total outer)
-    dims_count = 0
-    dims_count += _add_double_dim_chain_horizontal(msp, top_breaks, max_y, inner_offset=0.32, outer_offset=0.64)
-    dims_count += _add_double_dim_chain_horizontal(msp, bot_breaks, min_y, inner_offset=-0.32, outer_offset=-0.64)
-    dims_count += _add_double_dim_chain_vertical(msp, left_breaks, min_x, inner_offset=0.32, outer_offset=0.64)
-    dims_count += _add_double_dim_chain_vertical(msp, right_breaks, max_x, inner_offset=-0.32, outer_offset=-0.64)
+    # Extract real structural axes (columns + load-bearing walls) for Tier-2 dims and axis bubbles
+    axes_x, axes_y = _extract_structural_axes(walls, furniture, min_x, min_y, max_x, max_y)
 
-    # SENCICO perimeter structural axes (A-EJES CENTER lines + bubbles 1, 2 / A, B outside dim chains)
+    # 3-tier (SENCICO: Partial + Axes + Total) or 2-tier exterior dimension chains on ALL 4 SIDES
+    dims_count = 0
+    if three_tier_dims:
+        dims_count += _add_triple_dim_chain_horizontal(msp, top_breaks, axes_x, max_y, tier1_offset=0.28, tier2_offset=0.58, tier3_offset=0.88)
+        dims_count += _add_triple_dim_chain_horizontal(msp, bot_breaks, axes_x, min_y, tier1_offset=-0.28, tier2_offset=-0.58, tier3_offset=-0.88)
+        dims_count += _add_triple_dim_chain_vertical(msp, left_breaks, axes_y, min_x, tier1_offset=0.28, tier2_offset=0.58, tier3_offset=0.88)
+        dims_count += _add_triple_dim_chain_vertical(msp, right_breaks, axes_y, max_x, tier1_offset=-0.28, tier2_offset=-0.58, tier3_offset=-0.88)
+    else:
+        dims_count += _add_double_dim_chain_horizontal(msp, top_breaks, max_y, inner_offset=0.32, outer_offset=0.64)
+        dims_count += _add_double_dim_chain_horizontal(msp, bot_breaks, min_y, inner_offset=-0.32, outer_offset=-0.64)
+        dims_count += _add_double_dim_chain_vertical(msp, left_breaks, min_x, inner_offset=0.32, outer_offset=0.64)
+        dims_count += _add_double_dim_chain_vertical(msp, right_breaks, max_x, inner_offset=-0.32, outer_offset=-0.64)
+
+    # SENCICO structural axes (A-EJES CENTER lines + bubbles 1, 2, 3... / A, B, C... outside dim chains)
     if include_structural_axes:
-        ax_ext_top = max_y + 0.98
-        ax_ext_left = min_x - 0.98
-        for idx_x, ax_x in enumerate((min_x + 0.075, max_x - 0.075), start=1):
-            msp.add_line((ax_x, max_y + 0.72), (ax_x, ax_ext_top - 0.13), dxfattribs={"layer": "A-EJES"})
+        ax_ext = 1.22 if three_tier_dims else 0.98
+        ax_start = 0.96 if three_tier_dims else 0.72
+        ax_ext_top = max_y + ax_ext
+        ax_ext_left = min_x - ax_ext
+        for idx_x, ax_x in enumerate(axes_x, start=1):
+            msp.add_line((ax_x, max_y + ax_start), (ax_x, ax_ext_top - 0.13), dxfattribs={"layer": "A-EJES"})
             place_axis_bubble(msp, ax_x, ax_ext_top, label=str(idx_x), radius=0.12)
-        for idx_y, (ax_y, ax_lbl) in enumerate(((max_y - 0.075, "A"), (min_y + 0.075, "B"))):
-            msp.add_line((ax_ext_left + 0.13, ax_y), (min_x - 0.72, ax_y), dxfattribs={"layer": "A-EJES"})
+        for idx_y, ax_y in enumerate(reversed(axes_y)):
+            ax_lbl = chr(ord("A") + (idx_y % 26))
+            msp.add_line((ax_ext_left + 0.13, ax_y), (min_x - ax_start, ax_y), dxfattribs={"layer": "A-EJES"})
             place_axis_bubble(msp, ax_ext_left, ax_y, label=ax_lbl, radius=0.12)
 
-    pad_margin = 1.38 if include_structural_axes else 1.25
+    pad_margin = (1.62 if three_tier_dims else 1.38) if include_structural_axes else (1.42 if three_tier_dims else 1.25)
+    pad_other = 1.42 if three_tier_dims else 1.25
     full_min_x = min_x - pad_margin
-    full_max_x = max_x + 1.25
-    full_min_y = min_y - 1.25
+    full_max_x = max_x + pad_other
+    full_min_y = min_y - pad_other
     full_max_y = max_y + pad_margin
 
     return {
@@ -532,6 +735,11 @@ def _draw_plan_in_modelspace(
         "openings": openings_drawn,
         "furniture": furniture_drawn,
         "blocks_inserted": blocks_inserted,
+        "stairs_drawn": stairs_drawn,
+        "rooms_labeled": len(rooms_list) if rooms_list else 1,
+        "axes_x_count": len(axes_x),
+        "axes_y_count": len(axes_y),
+        "three_tier_dims": three_tier_dims,
         "detail_segments": detail_segments,
         "dimensions": dims_count,
     }
@@ -796,6 +1004,10 @@ def build_master_project_dxf(
     npt_level: str = "+0.00",
     include_structural_axes: bool = True,
     finishes_schedule: list[dict[str, str]] | None = None,
+    three_tier_dims: bool = True,
+    rooms: list[dict[str, Any]] | None = None,
+    stairs: list[dict[str, Any]] | None = None,
+    run_overkill_join: bool = True,
 ) -> dict[str, Any]:
     """Build ONE unified Studio-Grade CAD document (Model Space + 1 or more Paper Space Layout tabs A3/A2/A1)."""
     dxf_path.parent.mkdir(parents=True, exist_ok=True)
@@ -822,6 +1034,9 @@ def build_master_project_dxf(
         use_clean_2d_blocks=use_clean_2d_blocks,
         npt_level=npt_level,
         include_structural_axes=include_structural_axes,
+        three_tier_dims=three_tier_dims,
+        rooms=rooms,
+        stairs=stairs,
     )
 
     secondary_boxes: list[dict[str, Any]] = []
@@ -1082,6 +1297,10 @@ def build_master_project_dxf(
                 )
             )
 
+    cleanup_stats: dict[str, int] | None = None
+    if run_overkill_join:
+        cleanup_stats = cleanup_modelspace_lines(msp, tol=0.002, join=True)
+
     all_layouts = [clean_layout] + [s["layout_name"] for s in extra_sheets_built]
     doc.saveas(str(dxf_path))
     return {
@@ -1095,6 +1314,7 @@ def build_master_project_dxf(
         "blocks_inserted": plan_box.get("blocks_inserted", 0),
         "used_template": used_template,
         "template_dxf_path": str(template_dxf_path) if used_template and template_dxf_path else None,
+        "cleanup_stats": cleanup_stats,
         "model_views": [plan_box] + secondary_boxes,
         "paper_viewports": viewports_summary,
         "extra_sheets": extra_sheets_built,
