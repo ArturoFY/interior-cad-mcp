@@ -170,7 +170,7 @@ def test_mcp_publish_multifloor_auto_rooms_and_portal_api(tmp_path: Path, monkey
     assert pm["plans"][1]["floor"] == "Piso 2"
 
     html = client.get("/p/casa-huancayo-2p").text
-    assert 'id="spatialNavBar"' in html
+    assert 'id="dockSpatial"' in html
     assert 'id="hotspotLayer"' in html
     assert 'id="btnHotspotsToggle"' in html
     js = client.get("/static/client.js").text

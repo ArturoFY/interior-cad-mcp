@@ -206,6 +206,18 @@ class PortalDB:
             conn.execute(f"UPDATE projects SET {set_clause} WHERE slug=?", vals)
         return self.get_project(slug)
 
+    def update_project_manifest(self, slug: str, manifest: dict[str, Any]) -> dict[str, Any] | None:
+        m_json = json.dumps(manifest, ensure_ascii=False)
+        now = _utc_now()
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE projects SET manifest_json=?, updated_at=? WHERE slug=?",
+                (m_json, now, slug),
+            )
+            if cur.rowcount == 0:
+                return None
+        return self.get_project(slug)
+
     def delete_project(self, slug: str) -> bool:
         with self._connect() as conn:
             cur = conn.execute("DELETE FROM projects WHERE slug = ?", (slug,))

@@ -1,10 +1,15 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
-const slug = window.location.pathname.replace(/^\/p\//, '').replace(/\/$/, '');
 const $ = (id) => document.getElementById(id);
+const slug = decodeURIComponent(window.location.pathname.replace(/^\/p\//, '').replace(/\/+$/, ''));
+
+let projectData = null;
+let viewerApi = null;
+let galleryApi = null;
+let plansApi = null;
+let activeMainView = null;
 
 function showToast(msg) {
   const t = $('toast');
@@ -14,85 +19,190 @@ function showToast(msg) {
   window._toastTimer = setTimeout(() => t.classList.add('hidden'), 3200);
 }
 
+function escapeHtml(s) {
+  return String(s || '').replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+}
+
+// =============================================================================
+// 0. DAY / NIGHT THEME CONTROLLER (Day Mode Default + 3D Studio Sync)
+// =============================================================================
+
+function getTheme() {
+  return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
+}
+
+function applyTheme(theme) {
+  const next = theme === 'dark' ? 'dark' : 'light';
+  document.documentElement.dataset.theme = next;
+  try { localStorage.setItem('icp_theme', next); } catch {}
+  $('icoSun')?.classList.toggle('hidden', next === 'dark');
+  $('icoMoon')?.classList.toggle('hidden', next !== 'dark');
+  viewerApi?.setTheme?.(next);
+}
+
+$('btnThemeToggle')?.addEventListener('click', () => {
+  applyTheme(getTheme() === 'dark' ? 'light' : 'dark');
+});
+applyTheme(getTheme());
+
+// Native <dialog closedby="any"> fallback for browsers without closedBy
+if (!('closedBy' in HTMLDialogElement.prototype)) {
+  const outside = (e, dlg) => {
+    const r = dlg.getBoundingClientRect();
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  };
+  document.querySelectorAll('dialog[closedby="any"]').forEach((dlg) => {
+    let downOut = false;
+    dlg.addEventListener('pointerdown', (e) => { downOut = outside(e, dlg); });
+    dlg.addEventListener('pointerup', (e) => { if (downOut && outside(e, dlg)) dlg.close(); });
+  });
+}
+
+// =============================================================================
+// 1. TABBED WORKSPACE NAVIGATION (DESKTOP TABS + MOBILE FIXED BOTTOM BAR)
+// =============================================================================
+
+const VIEW_MAP = {
+  '3d': { panel: 'view3d', desktop: 'navTab3d', mobile: 'mobTab3d' },
+  renders: { panel: 'viewRenders', desktop: 'navTabRenders', mobile: 'mobTabRenders' },
+  plans: { panel: 'viewPlans', desktop: 'navTabPlans', mobile: 'mobTabPlans' },
+  costs: { panel: 'viewCosts', desktop: 'navTabCosts', mobile: 'mobTabCosts' },
+  feedback: { panel: 'viewFeedback', desktop: 'navTabFeedback', mobile: 'mobTabFeedback' },
+};
+
+function selectMainView(viewKey) {
+  if (!VIEW_MAP[viewKey]) return;
+  activeMainView = viewKey;
+  Object.entries(VIEW_MAP).forEach(([key, ids]) => {
+    const active = key === viewKey;
+    $(ids.panel)?.classList.toggle('hidden', !active);
+    $(ids.desktop)?.setAttribute('aria-selected', String(active));
+    $(ids.mobile)?.setAttribute('aria-selected', String(active));
+  });
+  if (viewKey === '3d') {
+    requestAnimationFrame(() => viewerApi?.resize?.());
+  } else if (viewKey === 'renders') {
+    requestAnimationFrame(() => window._refreshCompareSplit?.());
+  }
+}
+
+document.querySelectorAll('[data-view]').forEach((btn) => {
+  btn.addEventListener('click', () => selectMainView(btn.dataset.view));
+});
+$('btnQuickApproveTab')?.addEventListener('click', () => selectMainView('feedback'));
+
+// 3D Control Dock sub-tabs
+const DOCK_MAP = {
+  scenes: 'dockScenes',
+  spatial: 'dockSpatial',
+  cuts: 'dockCuts',
+  tour: 'dockTour',
+};
+
+function selectDockTab(dockKey) {
+  if (!DOCK_MAP[dockKey]) return;
+  document.querySelectorAll('.dock-tab').forEach((t) => {
+    t.setAttribute('aria-selected', String(t.dataset.dock === dockKey));
+  });
+  Object.entries(DOCK_MAP).forEach(([k, panelId]) => {
+    $(panelId)?.classList.toggle('hidden', k !== dockKey);
+  });
+}
+
+document.querySelectorAll('.dock-tab').forEach((btn) => {
+  btn.addEventListener('click', () => selectDockTab(btn.dataset.dock));
+});
+
+// =============================================================================
+// 2. BRANDING & STATUS
+// =============================================================================
+
 function applyBranding(b) {
   if (!b) return;
   $('brandName').textContent = b.studio_name || 'ATELIER 3D STUDIO';
-  $('brandTagline').textContent = b.tagline || '';
-  if (b.accent_color) document.documentElement.style.setProperty('--accent', b.accent_color);
+  $('brandTagline').textContent = b.tagline || 'Arquitectura & Diseno Interior 3D';
+  if (b.accent_color) {
+    document.documentElement.style.setProperty('--accent', b.accent_color);
+  }
   if (b.logo_url) {
     $('brandLogo').src = b.logo_url;
     $('brandLogo').classList.remove('hidden');
     $('brandMark').classList.add('hidden');
   }
   if (b.whatsapp_number) {
-    const digits = b.whatsapp_number.replace(/[^0-9]/g, '');
-    if (digits) {
-      $('waBtn').href = `https://wa.me/${digits}?text=${encodeURIComponent('Hola, estoy revisando mi proyecto 3D: ' + window.location.href)}`;
+    const clean = b.whatsapp_number.replace(/[^0-9]/g, '');
+    if (clean) {
+      $('waBtn').href = `https://wa.me/${clean}?text=${encodeURIComponent('Hola, tengo una consulta sobre mi proyecto 3D: ' + (projectData?.title || slug))}`;
       $('waBtn').classList.remove('hidden');
     }
   }
 }
 
-function renderStatusPill(status) {
+function updateStatusPill(status) {
   const pill = $('statusPill');
-  pill.className = 'pill ' + (status || 'pending');
-  pill.textContent =
-    status === 'approved' ? 'Propuesta Aprobada' :
-    status === 'changes_requested' ? 'Ajustes Solicitados' : 'En Revision';
-  pill.classList.remove('hidden');
-}
-
-function escapeHtml(s) {
-  return String(s || '').replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+  pill.classList.remove('hidden', 'pending', 'approved', 'changes_requested');
+  if (status === 'approved') {
+    pill.classList.add('approved');
+    pill.textContent = 'Aprobado';
+  } else if (status === 'changes_requested') {
+    pill.classList.add('changes_requested');
+    pill.textContent = 'Ajustes solicitados';
+  } else {
+    pill.classList.add('pending');
+    pill.textContent = 'En revision';
+  }
 }
 
 // =============================================================================
-// 1. THREE.JS INTERACTIVE 3D VIEWER + LIVE SECTION CLIPPING + AUTO-TOUR (v1.3.0)
+// 3. THREE.JS 3D VIEWER (UNCLUTTERED + 3-AXIS BIDIRECTIONAL CUTS + AUTO-TOUR)
 // =============================================================================
 
-let threeInitialized = false;
-let viewerApi = null;
-let galleryApi = null;
-
-function initThreeViewer(glbUrl, cameras, sectionPlanes, floors = [], rooms = [], onHotspotClick = null) {
-  if (threeInitialized) return viewerApi;
-  threeInitialized = true;
-
-  const wrap = $('viewerWrap');
+function init3DViewer(glbUrl, cameras = [], sectionPlanes = [], rooms = [], onHotspotClick = null) {
   const canvas = $('viewerCanvas');
+  const wrap = $('viewerWrap');
+
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, preserveDrawingBuffer: true });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.08;
-  renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.localClippingEnabled = true;
 
   const scene = new THREE.Scene();
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-
-  const camera = new THREE.PerspectiveCamera(50, wrap.clientWidth / wrap.clientHeight, 0.05, 250);
-  camera.position.set(5, 4, 6);
-
-  const controls = new OrbitControls(camera, renderer.domElement);
+  const camera = new THREE.PerspectiveCamera(48, 16 / 9, 0.05, 500);
+  const controls = new OrbitControls(camera, canvas);
   controls.enableDamping = true;
-  controls.dampingFactor = 0.06;
+  controls.dampingFactor = 0.07;
   controls.maxPolarAngle = Math.PI * 0.495;
 
-  // Architectural studio 3-point lighting + subtle floor grid
-  scene.add(new THREE.HemisphereLight(0xfffbf4, 0x1e2230, 0.85));
-  const key = new THREE.DirectionalLight(0xfff5e4, 1.35);
-  key.position.set(8, 12, 8);
-  key.castShadow = true;
+  const hemi = new THREE.HemisphereLight(0xfffcf5, 0x7d8594, 1.2);
+  scene.add(hemi);
+  const key = new THREE.DirectionalLight(0xfff6e8, 1.35);
+  key.position.set(8, 14, 10);
   scene.add(key);
-  const fill = new THREE.DirectionalLight(0xbfd4ff, 0.45);
+  const fill = new THREE.DirectionalLight(0xcfe0ff, 0.5);
   fill.position.set(-7, 6, -6);
   scene.add(fill);
 
-  const grid = new THREE.GridHelper(24, 24, 0x3b4252, 0x1c202a);
+  let grid = new THREE.GridHelper(24, 24, 0xc7c4bc, 0xe4e2dc);
   grid.position.y = -0.01;
   scene.add(grid);
+
+  function sync3DTheme(theme) {
+    scene.remove(grid);
+    if (theme === 'dark') {
+      grid = new THREE.GridHelper(24, 24, 0x3b4252, 0x1d222d);
+      hemi.intensity = 1.05;
+      key.intensity = 1.25;
+    } else {
+      grid = new THREE.GridHelper(24, 24, 0xc5c1b8, 0xe5e2da);
+      hemi.intensity = 1.3;
+      key.intensity = 1.4;
+    }
+    grid.position.y = -0.01;
+    scene.add(grid);
+  }
+  sync3DTheme(getTheme());
 
   let loadedRoot = null;
   let modelBox = new THREE.Box3(new THREE.Vector3(-2, 0, -2), new THREE.Vector3(2, 2.8, 2));
@@ -100,8 +210,9 @@ function initThreeViewer(glbUrl, cameras, sectionPlanes, floors = [], rooms = []
   let defaultTarget = new THREE.Vector3(0, 1, 0);
   let modelRadius = 4;
 
-  // --- Clipping State (THREE.Plane) ---
-  let activeSceneClip = null; // { name, plane: THREE.Plane }
+  // --- 3-Axis Bidirectional Clipping State (6 faces: Z-height, Y-depth, X-lateral + Invert!) ---
+  let activeSceneClip = null;
+  const clipSign = { y: -1, z: -1, x: -1 }; // -1 cuts from max side, +1 cuts from min side (inverted!)
   const sliderPlanes = {
     y: new THREE.Plane(new THREE.Vector3(0, -1, 0), 100),
     z: new THREE.Plane(new THREE.Vector3(0, 0, -1), 100),
@@ -115,39 +226,40 @@ function initThreeViewer(glbUrl, cameras, sectionPlanes, floors = [], rooms = []
       planes.push(activeSceneClip.plane);
       badgeParts.push(activeSceneClip.name);
     }
-    const yPct = Number($('clipY').value);
-    const zPct = Number($('clipZ').value);
-    const xPct = Number($('clipX').value);
 
-    if (yPct < 100) {
-      const yCut = modelBox.min.y + (modelBox.max.y - modelBox.min.y) * (yPct / 100) + 0.02;
-      sliderPlanes.y.constant = yCut;
-      planes.push(sliderPlanes.y);
-      badgeParts.push(`Altura ${yPct}%`);
-    }
-    if (zPct < 100) {
-      const zCut = modelBox.min.z + (modelBox.max.z - modelBox.min.z) * (zPct / 100) + 0.02;
-      sliderPlanes.z.constant = zCut;
-      planes.push(sliderPlanes.z);
-      badgeParts.push(`Frontal ${zPct}%`);
-    }
-    if (xPct < 100) {
-      const xCut = modelBox.min.x + (modelBox.max.x - modelBox.min.x) * (xPct / 100) + 0.02;
-      sliderPlanes.x.constant = xCut;
-      planes.push(sliderPlanes.x);
-      badgeParts.push(`Lateral ${xPct}%`);
-    }
+    const specs = [
+      { key: 'y', inputId: 'clipY', valId: 'clipYVal', label: 'Z Altura', min: modelBox.min.y, max: modelBox.max.y, vec: (s) => [0, s, 0] },
+      { key: 'z', inputId: 'clipZ', valId: 'clipZVal', label: 'Y Prof.', min: modelBox.min.z, max: modelBox.max.z, vec: (s) => [0, 0, s] },
+      { key: 'x', inputId: 'clipX', valId: 'clipXVal', label: 'X Lat.', min: modelBox.min.x, max: modelBox.max.x, vec: (s) => [s, 0, 0] },
+    ];
+
+    specs.forEach((sp) => {
+      const pct = Number($(sp.inputId).value);
+      $(sp.valId).textContent = `${pct}%`;
+      if (pct < 100) {
+        const sign = clipSign[sp.key];
+        const v = sp.vec(sign);
+        sliderPlanes[sp.key].normal.set(v[0], v[1], v[2]);
+        if (sign < 0) {
+          // Keep coords <= cutVal: normal·P + constant >= 0 => -coord + cutVal >= 0
+          const cutVal = sp.min + (sp.max - sp.min) * (pct / 100) + 0.02;
+          sliderPlanes[sp.key].constant = cutVal;
+        } else {
+          // Inverted! Keep coords >= cutVal: +coord - cutVal >= 0
+          const cutVal = sp.max - (sp.max - sp.min) * (pct / 100) - 0.02;
+          sliderPlanes[sp.key].constant = -cutVal;
+        }
+        planes.push(sliderPlanes[sp.key]);
+        badgeParts.push(`${sp.label} ${pct}%${sign > 0 ? ' (inv)' : ''}`);
+      }
+    });
 
     renderer.clippingPlanes = planes;
     if (planes.length > 0) {
-      $('clipBadgeText').textContent = `Corte activo: ${badgeParts.join(' + ')}`;
+      $('clipBadgeText').textContent = `Corte: ${badgeParts.join(' + ')}`;
       $('clipActiveBadge').classList.remove('hidden');
-      $('btnClipToggle').classList.add('active');
     } else {
       $('clipActiveBadge').classList.add('hidden');
-      if ($('clipDrawer').classList.contains('hidden')) {
-        $('btnClipToggle').classList.remove('active');
-      }
     }
   }
 
@@ -166,17 +278,46 @@ function initThreeViewer(glbUrl, cameras, sectionPlanes, floors = [], rooms = []
 
   function resetAllClipping() {
     activeSceneClip = null;
-    $('clipY').value = '100'; $('clipYVal').textContent = '100%';
-    $('clipZ').value = '100'; $('clipZVal').textContent = '100%';
-    $('clipX').value = '100'; $('clipXVal').textContent = '100%';
+    clipSign.y = -1; clipSign.z = -1; clipSign.x = -1;
+    $('btnFlipY').classList.remove('active');
+    $('btnFlipZ').classList.remove('active');
+    $('btnFlipX').classList.remove('active');
+    $('clipY').value = '100';
+    $('clipZ').value = '100';
+    $('clipX').value = '100';
     applyClippingPlanes();
   }
 
+  // Flip buttons for all 3 axes
+  [
+    ['y', 'btnFlipY', 'clipY'],
+    ['z', 'btnFlipZ', 'clipZ'],
+    ['x', 'btnFlipX', 'clipX'],
+  ].forEach(([axis, btnId, sliderId]) => {
+    $(btnId).onclick = () => {
+      clipSign[axis] = -clipSign[axis];
+      $(btnId).classList.toggle('active', clipSign[axis] > 0);
+      if (Number($(sliderId).value) === 100) $(sliderId).value = '65';
+      applyClippingPlanes();
+    };
+  });
+
+  ['clipY', 'clipZ', 'clipX'].forEach((id) => {
+    $(id).addEventListener('input', applyClippingPlanes);
+  });
+
+  // Quick 1-click architectural cut presets
+  $('btnPresetNoRoof').onclick = () => { resetAllClipping(); $('clipY').value = '82'; applyClippingPlanes(); };
+  $('btnPresetFront').onclick = () => { resetAllClipping(); $('clipZ').value = '62'; applyClippingPlanes(); };
+  $('btnPresetSide').onclick = () => { resetAllClipping(); $('clipX').value = '62'; applyClippingPlanes(); };
+  $('btnClipReset').onclick = resetAllClipping;
+  $('btnClearClipQuick').onclick = resetAllClipping;
+
   // --- Smooth Camera Flight ---
   let flight = null;
-
-  function flyToCamera(eyeArr, targetArr, fov, durationMs = 850, spObj = undefined) {
+  function flyToCamera(eyeArr, targetArr, fov, durationMs = 800, spObj = undefined, badgeLabel = null) {
     if (spObj !== undefined) setSceneClip(spObj);
+    if (badgeLabel) $('viewerSceneBadge').textContent = badgeLabel;
     flight = {
       startTime: performance.now(),
       duration: Math.max(150, durationMs),
@@ -193,7 +334,7 @@ function initThreeViewer(glbUrl, cameras, sectionPlanes, floors = [], rooms = []
     return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
   }
 
-  // --- Auto-Tour Interactive Player + WebM Video Recorder ---
+  // --- Auto-Tour + WebM Video Recorder ---
   const camList = Array.isArray(cameras) ? cameras : [];
   const tourSpeeds = [0.5, 1, 2];
   let tourSpeedIdx = 1;
@@ -205,67 +346,50 @@ function initThreeViewer(glbUrl, cameras, sectionPlanes, floors = [], rooms = []
   function updateTourUI(labelText, pct) {
     $('tourLabel').textContent = labelText;
     $('tourFill').style.width = `${Math.max(0, Math.min(100, pct))}%`;
-    $('btnTourPlay').innerHTML = tourPlaying ? '&#9208; Pausar' : '&#9654; Recorrido';
+    $('btnTourPlay').innerHTML = tourPlaying ? '&#9208; Pausar' : '&#9654; Iniciar Recorrido';
   }
 
   function stopTour(silent = false) {
     if (!tourPlaying) return;
     tourPlaying = false;
     updateTourUI('Recorrido en pausa', parseFloat($('tourFill').style.width) || 0);
-    if (!silent) showToast('Recorrido pausado — puedes explorar libremente.');
+    if (!silent) showToast('Recorrido pausado.');
   }
 
   function startTour() {
     flight = null;
     tourPlaying = true;
     tourLastTs = performance.now();
-    if (camList.length >= 2) {
-      updateTourUI(`Escena 1/${camList.length} — ${camList[0].name}`, 0);
-    } else {
-      updateTourUI('Recorrido orbital 360°', 0);
-    }
+    updateTourUI(camList.length >= 2 ? `Escena 1/${camList.length} — ${camList[0].name}` : 'Recorrido orbital 360°', 0);
   }
 
-  $('btnTourPlay').onclick = () => {
-    if (tourPlaying) stopTour(true);
-    else startTour();
-  };
-
+  $('btnTourPlay').onclick = () => (tourPlaying ? stopTour(true) : startTour());
   $('btnTourSpeed').onclick = () => {
     tourSpeedIdx = (tourSpeedIdx + 1) % tourSpeeds.length;
     $('btnTourSpeed').textContent = `${tourSpeeds[tourSpeedIdx]}x`;
   };
+  controls.addEventListener('start', () => { flight = null; if (tourPlaying) stopTour(false); });
 
-  // Auto-pause tour immediately if user touches/drags/zooms canvas
-  controls.addEventListener('start', () => {
-    flight = null;
-    if (tourPlaying) stopTour(false);
-  });
-
-  // WebM Video Recorder via MediaRecorder
   let mediaRecorder = null;
   let recordedChunks = [];
-
   $('btnRecordVideo').onclick = () => {
     if (mediaRecorder && mediaRecorder.state === 'recording') {
       mediaRecorder.stop();
       return;
     }
     if (typeof canvas.captureStream !== 'function' || typeof MediaRecorder === 'undefined') {
-      showToast('Tu navegador no soporta grabacion directa de video.');
+      showToast('Tu navegador no soporta grabacion de video WebM.');
       return;
     }
     try {
       const stream = canvas.captureStream(30);
-      const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
-        ? 'video/webm;codecs=vp9'
-        : 'video/webm';
+      const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9') ? 'video/webm;codecs=vp9' : 'video/webm';
       recordedChunks = [];
       mediaRecorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 4_500_000 });
       mediaRecorder.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) recordedChunks.push(ev.data); };
       mediaRecorder.onstop = () => {
         $('btnRecordVideo').classList.remove('rec-live');
-        $('btnRecordVideo').innerHTML = '&#9210; Grabar Video';
+        $('btnRecordVideo').textContent = 'Grabar Video';
         if (recordedChunks.length) {
           const blob = new Blob(recordedChunks, { type: 'video/webm' });
           const url = URL.createObjectURL(blob);
@@ -274,16 +398,16 @@ function initThreeViewer(glbUrl, cameras, sectionPlanes, floors = [], rooms = []
           a.download = `${slug || 'proyecto'}_recorrido_3d.webm`;
           a.click();
           setTimeout(() => URL.revokeObjectURL(url), 4000);
-          showToast('Video WebM descargado correctamente.');
+          showToast('Video WebM descargado.');
         }
       };
       mediaRecorder.start();
       $('btnRecordVideo').classList.add('rec-live');
-      $('btnRecordVideo').innerHTML = '&#9209; Detener Video';
+      $('btnRecordVideo').textContent = 'Detener Video';
       if (!tourPlaying) startTour();
-      showToast('Grabando recorrido 3D... presiona Detener para descargar el video.');
+      showToast('Grabando recorrido 3D...');
     } catch {
-      showToast('No se pudo iniciar la grabacion en este navegador.');
+      showToast('No se pudo iniciar la grabacion.');
     }
   };
 
@@ -297,6 +421,8 @@ function initThreeViewer(glbUrl, cameras, sectionPlanes, floors = [], rooms = []
   }
   resize();
   window.addEventListener('resize', resize);
+  const ro = new ResizeObserver(resize);
+  ro.observe(wrap);
 
   const loader = new GLTFLoader();
   loader.load(
@@ -316,86 +442,72 @@ function initThreeViewer(glbUrl, cameras, sectionPlanes, floors = [], rooms = []
       $('viewerLoading').classList.add('hidden');
     },
     undefined,
-    () => {
-      $('viewerLoading').textContent = 'No se pudo cargar el archivo 3D (.glb).';
-    }
+    () => { $('viewerLoading').textContent = 'No se pudo cargar el modelo 3D.'; }
   );
 
-  // Camera buttons for SketchUp saved scenes (automatically sync each scene's SectionPlane!)
+  // Single-row horizontal camera strip inside Dock -> Escenas
   const camBar = $('cameraBar');
   camBar.innerHTML = '';
+  const generalBtn = document.createElement('button');
+  generalBtn.type = 'button';
+  generalBtn.className = 'btn sm active';
+  generalBtn.textContent = 'Vista general';
+  generalBtn.onclick = () => {
+    stopTour(true);
+    camBar.querySelectorAll('.btn').forEach((x) => x.classList.remove('active'));
+    generalBtn.classList.add('active');
+    resetAllClipping();
+    flyToCamera([defaultPos.x, defaultPos.y, defaultPos.z], [defaultTarget.x, defaultTarget.y, defaultTarget.z], 48, 700, null, 'Vista general');
+  };
+  camBar.appendChild(generalBtn);
+
   camList.forEach((c, idx) => {
     const b = document.createElement('button');
+    b.type = 'button';
     b.className = 'btn sm';
+    b.dataset.camIdx = String(idx);
     const hasCut = Boolean(c.section_plane && c.section_plane.normal);
-    b.innerHTML = hasCut ? `&#9986; ${escapeHtml(c.name || 'Corte')}` : escapeHtml(c.name || `Vista ${idx + 1}`);
+    b.textContent = hasCut ? `Corte: ${c.name || idx + 1}` : (c.name || `Escena ${idx + 1}`);
     b.onclick = () => {
       stopTour(true);
       camBar.querySelectorAll('.btn').forEach((x) => x.classList.remove('active'));
       b.classList.add('active');
-      flyToCamera(c.eye, c.target, c.fov || 54, 850, hasCut ? c.section_plane : null);
+      flyToCamera(c.eye, c.target, c.fov || 54, 800, hasCut ? c.section_plane : null, c.name || `Escena ${idx + 1}`);
     };
     camBar.appendChild(b);
   });
 
-  // Named SketchUp SectionPlane presets inside Clipping Drawer
+  // Named SketchUp SectionPlane presets inside Cortes 3D dock
   const presetWrap = $('clipScenePresets');
   presetWrap.innerHTML = '';
   (sectionPlanes || []).forEach((sp) => {
     const pb = document.createElement('button');
-    pb.className = 'btn sm';
-    pb.textContent = sp.name || sp.symbol || 'Corte';
+    pb.type = 'button';
+    pb.className = 'btn sm subtle';
+    pb.textContent = sp.name || sp.symbol || 'Corte SKP';
     pb.onclick = () => setSceneClip(sp);
     presetWrap.appendChild(pb);
   });
 
-  // Clipping drawer UI events
-  $('btnClipToggle').onclick = () => {
-    const hidden = $('clipDrawer').classList.toggle('hidden');
-    if (!hidden) $('btnClipToggle').classList.add('active');
-    else if (renderer.clippingPlanes.length === 0) $('btnClipToggle').classList.remove('active');
-  };
-  $('btnClipClose').onclick = () => {
-    $('clipDrawer').classList.add('hidden');
-    if (renderer.clippingPlanes.length === 0) $('btnClipToggle').classList.remove('active');
-  };
-  ['clipY', 'clipZ', 'clipX'].forEach((id) => {
-    $(id).addEventListener('input', () => {
-      $(`${id}Val`).textContent = `${$(id).value}%`;
-      applyClippingPlanes();
-    });
-  });
-  $('btnClipReset').onclick = resetAllClipping;
-  $('btnClearClipQuick').onclick = resetAllClipping;
-
-  $('btnResetCam').onclick = () => {
-    stopTour(true);
-    camBar.querySelectorAll('.btn').forEach((x) => x.classList.remove('active'));
-    resetAllClipping();
-    flyToCamera([defaultPos.x, defaultPos.y, defaultPos.z], [defaultTarget.x, defaultTarget.y, defaultTarget.z], 50, 750, null);
-  };
+  $('btnResetCam').onclick = () => generalBtn.click();
   $('btnTopCam').onclick = () => {
     stopTour(true);
     camBar.querySelectorAll('.btn').forEach((x) => x.classList.remove('active'));
-    flyToCamera([defaultTarget.x, defaultTarget.y + modelRadius * 1.75, defaultTarget.z + 0.01], [defaultTarget.x, defaultTarget.y, defaultTarget.z], 45, 750);
+    flyToCamera([defaultTarget.x, defaultTarget.y + modelRadius * 1.75, defaultTarget.z + 0.01], [defaultTarget.x, defaultTarget.y, defaultTarget.z], 45, 700, undefined, 'Planta cenital');
   };
   let wireOn = false;
   $('btnWireframe').onclick = () => {
     wireOn = !wireOn;
     $('btnWireframe').classList.toggle('active', wireOn);
-    if (loadedRoot) {
-      loadedRoot.traverse((o) => {
-        if (o.isMesh && o.material) o.material.wireframe = wireOn;
-      });
-    }
+    loadedRoot?.traverse((o) => { if (o.isMesh && o.material) o.material.wireframe = wireOn; });
   };
   $('btnFullscreen').onclick = () => {
     if (!document.fullscreenElement) wrap.requestFullscreen?.();
     else document.exitFullscreen?.();
   };
 
-  // --- Multi-Floor Visibility Filter + 3D Room Hotspots (v1.4.0) ---
-  let activeFloorFilter = null; // null = all floors
+  // --- Multi-Floor + 3D Hotspots ---
+  let activeFloorFilter = null;
   let activeRoomName = null;
   let hotspotsVisible = true;
   const hotspotLayer = $('hotspotLayer');
@@ -419,18 +531,12 @@ function initThreeViewer(glbUrl, cameras, sectionPlanes, floors = [], rooms = []
     }
     validRooms.forEach((rm) => {
       const btn = document.createElement('button');
-      btn.className = 'hotspot-pin' + (activeRoomName && rm.name === activeRoomName ? ' active' : '');
+      btn.type = 'button';
+      btn.className = 'hotspot-pin' + (activeRoomName === rm.name ? ' active' : '');
       btn.innerHTML = `<span class="hotspot-dot"></span><span>${escapeHtml(rm.name)}</span>`;
-      btn.onclick = (e) => {
-        e.stopPropagation();
-        if (typeof onHotspotClick === 'function') onHotspotClick(rm);
-      };
+      btn.onclick = (e) => { e.stopPropagation(); onHotspotClick?.(rm); };
       hotspotLayer.appendChild(btn);
-      hotspotEntries.push({
-        room: rm,
-        el: btn,
-        vec: new THREE.Vector3(rm.position_3d[0], rm.position_3d[1], rm.position_3d[2]),
-      });
+      hotspotEntries.push({ room: rm, el: btn, vec: new THREE.Vector3(...rm.position_3d) });
     });
   }
   rebuildHotspots();
@@ -447,11 +553,8 @@ function initThreeViewer(glbUrl, cameras, sectionPlanes, floors = [], rooms = []
     const h = wrap.clientHeight;
     if (!w || !h) return;
     hotspotEntries.forEach((entry) => {
-      const floorMatch = !activeFloorFilter || !entry.room.floor || entry.room.floor.toLowerCase() === activeFloorFilter.toLowerCase();
-      if (!floorMatch) {
-        entry.el.style.display = 'none';
-        return;
-      }
+      const floorOk = !activeFloorFilter || !entry.room.floor || entry.room.floor.toLowerCase() === activeFloorFilter.toLowerCase();
+      if (!floorOk) { entry.el.style.display = 'none'; return; }
       _projVec.copy(entry.vec).project(camera);
       if (_projVec.z > 1 || _projVec.x < -1.05 || _projVec.x > 1.05 || _projVec.y < -1.05 || _projVec.y > 1.05) {
         entry.el.style.display = 'none';
@@ -466,63 +569,51 @@ function initThreeViewer(glbUrl, cameras, sectionPlanes, floors = [], rooms = []
 
   function applyFloorFilter(floorName) {
     activeFloorFilter = floorName || null;
-    // Update camera bar visibility to highlight matching floor scenes
-    camBar.querySelectorAll('.btn').forEach((btn, idx) => {
-      const c = camList[idx];
+    camBar.querySelectorAll('[data-cam-idx]').forEach((btn) => {
+      const c = camList[Number(btn.dataset.camIdx)];
       const match = !activeFloorFilter || !c?.floor || c.floor.toLowerCase() === activeFloorFilter.toLowerCase();
       btn.style.display = match ? 'inline-flex' : 'none';
     });
-
     if (!loadedRoot) return;
     const floorBox = new THREE.Box3();
-    let anyVisible = false;
+    let anyVis = false;
     loadedRoot.traverse((obj) => {
       if (!obj.isMesh) return;
-      const objFl = getObjectFloor(obj);
-      const show = !activeFloorFilter || objFl.toLowerCase() === activeFloorFilter.toLowerCase();
+      const show = !activeFloorFilter || getObjectFloor(obj).toLowerCase() === activeFloorFilter.toLowerCase();
       obj.visible = show;
-      if (show) {
-        floorBox.expandByObject(obj);
-        anyVisible = true;
-      }
+      if (show) { floorBox.expandByObject(obj); anyVis = true; }
     });
-
-    if (anyVisible) {
+    if (anyVis) {
       const ctr = floorBox.getCenter(new THREE.Vector3());
       const sz = floorBox.getSize(new THREE.Vector3());
       const rad = Math.max(sz.x, sz.y, sz.z, 2.0);
-      flyToCamera(
-        [ctr.x + rad * 1.05, ctr.y + rad * 0.85, ctr.z + rad * 1.1],
-        [ctr.x, ctr.y, ctr.z],
-        50,
-        750
-      );
+      flyToCamera([ctr.x + rad * 1.05, ctr.y + rad * 0.85, ctr.z + rad * 1.1], [ctr.x, ctr.y, ctr.z], 50, 700, undefined, activeFloorFilter || 'Vista general');
     }
   }
 
   function focusRoomIn3D(room) {
     stopTour(true);
     activeRoomName = room ? room.name : null;
-    if (room && room.floor && activeFloorFilter && room.floor.toLowerCase() !== activeFloorFilter.toLowerCase()) {
+    if (room?.floor && activeFloorFilter && room.floor.toLowerCase() !== activeFloorFilter.toLowerCase()) {
       applyFloorFilter(room.floor);
     }
     if (room && Array.isArray(room.eye) && Array.isArray(room.target)) {
-      flyToCamera(room.eye, room.target, room.fov || 54, 850, room.section_plane || null);
+      flyToCamera(room.eye, room.target, room.fov || 54, 800, room.section_plane || null, room.name);
     } else if (room && Array.isArray(room.position_3d)) {
       const [px, py, pz] = room.position_3d;
-      flyToCamera([px + 2.4, py + 1.6, pz + 2.4], [px, py, pz], 54, 850, room.section_plane || null);
+      flyToCamera([px + 2.4, py + 1.6, pz + 2.4], [px, py, pz], 54, 800, room.section_plane || null, room.name);
     }
   }
 
   viewerApi = {
     setFloorFilter: applyFloorFilter,
     focusRoom: focusRoomIn3D,
+    setTheme: sync3DTheme,
+    resize,
   };
 
   function animate(now) {
     requestAnimationFrame(animate);
-
-    // 1. Handle smooth camera flight
     if (flight) {
       const t = Math.min(1, (now - flight.startTime) / flight.duration);
       const e = easeInOutCubic(t);
@@ -532,16 +623,13 @@ function initThreeViewer(glbUrl, cameras, sectionPlanes, floors = [], rooms = []
       camera.updateProjectionMatrix();
       if (t >= 1) flight = null;
     }
-
-    // 2. Handle Auto-Tour playback
     if (tourPlaying) {
       const dt = Math.min(0.1, (now - (tourLastTs || now)) / 1000) * tourSpeeds[tourSpeedIdx];
       tourLastTs = now;
       tourElapsed += dt;
-
       if (camList.length >= 2) {
-        const segTravel = 3.2; // seconds flying between scenes
-        const segHold = 1.4;   // seconds dwelling on each scene
+        const segTravel = 3.2;
+        const segHold = 1.4;
         const segTotal = segTravel + segHold;
         const totalDur = camList.length * segTotal;
         const loopT = tourElapsed % totalDur;
@@ -550,15 +638,14 @@ function initThreeViewer(glbUrl, cameras, sectionPlanes, floors = [], rooms = []
         const localT = loopT - idx * segTotal;
         const cA = camList[idx];
         const cB = camList[nextIdx];
-
         if (idx !== tourActiveStep) {
           tourActiveStep = idx;
           setSceneClip(cA.section_plane || null);
+          $('viewerSceneBadge').textContent = cA.name || `Escena ${idx + 1}`;
         }
-
         if (localT <= segHold) {
-          camera.position.set(cA.eye[0], cA.eye[1], cA.eye[2]);
-          controls.target.set(cA.target[0], cA.target[1], cA.target[2]);
+          camera.position.set(...cA.eye);
+          controls.target.set(...cA.target);
           camera.fov = cA.fov || 54;
           camera.updateProjectionMatrix();
         } else {
@@ -578,20 +665,14 @@ function initThreeViewer(glbUrl, cameras, sectionPlanes, floors = [], rooms = []
         }
         updateTourUI(`Escena ${idx + 1}/${camList.length} — ${cA.name}`, (loopT / totalDur) * 100);
       } else {
-        // 360-degree architectural studio orbit when < 2 saved cameras exist
         const orbitDur = 18.0;
         const ang = ((tourElapsed % orbitDur) / orbitDur) * Math.PI * 2;
         const r = modelRadius * 1.45;
-        camera.position.set(
-          defaultTarget.x + Math.cos(ang) * r,
-          defaultTarget.y + modelRadius * 0.72,
-          defaultTarget.z + Math.sin(ang) * r
-        );
+        camera.position.set(defaultTarget.x + Math.cos(ang) * r, defaultTarget.y + modelRadius * 0.72, defaultTarget.z + Math.sin(ang) * r);
         controls.target.copy(defaultTarget);
         updateTourUI('Recorrido orbital 360°', ((tourElapsed % orbitDur) / orbitDur) * 100);
       }
     }
-
     controls.update();
     renderer.render(scene, camera);
     updateHotspotPositions();
@@ -601,10 +682,11 @@ function initThreeViewer(glbUrl, cameras, sectionPlanes, floors = [], rooms = []
 }
 
 // =============================================================================
-// 2. IN-PLACE DAY <-> NIGHT RENDER GALLERY + FULLSCREEN LIGHTBOX (v1.3.0)
+// 4. RENDERS GALLERY + GUARANTEED DAY/NIGHT COMPARISON SLIDER + FREE PAIR PICKERS
 // =============================================================================
 
 let compareSliderBound = false;
+let currentSplitPct = 50;
 
 function bindCompareSliderOnce() {
   if (compareSliderBound) return;
@@ -615,27 +697,34 @@ function bindCompareSliderOnce() {
   let dragging = false;
 
   function applySplit(p) {
-    const pct = Math.max(4, Math.min(96, p));
-    topWrap.style.width = pct + '%';
-    $('cmpLeftImg').style.width = (10000 / pct) + '%';
-    handle.style.left = pct + '%';
+    currentSplitPct = Math.max(4, Math.min(96, p));
+    topWrap.style.width = `${currentSplitPct}%`;
+    $('cmpLeftImg').style.width = `${10000 / currentSplitPct}%`;
+    handle.style.left = `${currentSplitPct}%`;
   }
   window._applyCompareSplit = applySplit;
+  window._refreshCompareSplit = () => applySplit(currentSplitPct);
 
   function moveFromClientX(cx) {
     const rect = box.getBoundingClientRect();
+    if (!rect.width) return;
     applySplit(((cx - rect.left) / rect.width) * 100);
   }
-  box.addEventListener('pointerdown', (e) => { dragging = true; moveFromClientX(e.clientX); });
-  window.addEventListener('pointermove', (e) => { if (dragging) moveFromClientX(e.clientX); });
-  window.addEventListener('pointerup', () => { dragging = false; });
+  box.addEventListener('pointerdown', (e) => {
+    dragging = true;
+    box.setPointerCapture?.(e.pointerId);
+    moveFromClientX(e.clientX);
+  });
+  box.addEventListener('pointermove', (e) => { if (dragging) moveFromClientX(e.clientX); });
+  box.addEventListener('pointerup', () => { dragging = false; });
+  box.addEventListener('pointercancel', () => { dragging = false; });
 }
 
 function classifyRenderMode(r) {
   if (r.mode) return r.mode.toLowerCase();
   const text = `${r.label || ''} ${r.filename || ''}`.toLowerCase();
-  if (/noche|night|nocturn|gamer|led|calid|fri[ao]|evening|dark/.test(text)) return 'night';
-  if (/d[ií]a|day|natural|sol|ma[ñn]ana|diurn/.test(text)) return 'day';
+  if (/noche|night|nocturn|gamer|rgb|led|calid|fri[ao]|evening|dark|atardecer/.test(text)) return 'night';
+  if (/d[ií]a|day|natural|sol|ma[ñn]ana|diurn|luz/.test(text)) return 'day';
   return 'other';
 }
 
@@ -644,7 +733,7 @@ function inferSceneKey(r, idx) {
   const raw = (r.label || r.filename || `Vista ${idx + 1}`)
     .replace(/\.(png|jpe?g|webp)$/i, '')
     .replace(/[_-]+/g, ' ')
-    .replace(/\b(v\d+|final|hd|4k|render|dia|d[ií]a|day|natural|noche|night|nocturna|c[aá]lida|calida|fr[ií]a|fria|gamer|tarde|atardecer|luz|iluminaci[oó]n)\b/gi, '')
+    .replace(/\b(v\d+|final|hd|4k|render|dia|d[ií]a|day|natural|noche|night|nocturna|c[aá]lida|calida|fr[ií]a|fria|gamer|rgb|tarde|atardecer|luz|iluminaci[oó]n|madera|clara|oscura|variante)\b/gi, '')
     .replace(/\s+/g, ' ')
     .trim();
   return raw || `Vista ${idx + 1}`;
@@ -668,50 +757,67 @@ function groupRendersByScene(renders) {
     if (mode === 'day' && !grp.day) grp.day = item;
     else if (mode === 'night' && !grp.night) grp.night = item;
   });
-
-  // Backwards-compatible convenience: if there are exactly 2 renders with different names and neither grouped, pair them for Day/Night compare
-  if (ordered.length === 2 && ordered[0].items.length === 1 && ordered[1].items.length === 1) {
-    const a = ordered[0].items[0];
-    const b = ordered[1].items[0];
-    if ((a._mode === 'day' && b._mode === 'night') || (a._mode === 'night' && b._mode === 'day')) {
-      return [{
-        title: 'Vista Principal',
-        day: a._mode === 'day' ? a : b,
-        night: a._mode === 'night' ? a : b,
-        items: [a, b],
-      }];
-    }
-  }
   return ordered;
 }
 
 function initRenderGallery(renders) {
   if (!renders || !renders.length) return;
-  $('secRenders').classList.remove('hidden');
+  $('navTabRenders').classList.remove('hidden');
+  $('mobTabRenders').classList.remove('hidden');
+  $('cntRenders').textContent = String(renders.length);
   bindCompareSliderOnce();
 
+  const flatItems = renders.map((r, idx) => ({ ...r, _mode: classifyRenderMode(r), _flatIdx: idx }));
   const groups = groupRendersByScene(renders);
+
   let activeGroupIdx = 0;
-  let activeViewMode = 'compare'; // 'compare' | 'single'
-  let activeItem = null;
+  let activeViewMode = flatItems.length >= 2 ? 'compare' : 'single';
+  let activeItem = groups[0]?.day || flatItems[0];
+  let cmpLeftIdx = 0;
+  let cmpRightIdx = flatItems.length > 1 ? 1 : 0;
+
+  // Populate free Left / Right pickers so the user can ALWAYS compare ANY two renders (e.g. Day vs Night)!
+  const selL = $('selCompareLeft');
+  const selR = $('selCompareRight');
+  selL.innerHTML = '';
+  selR.innerHTML = '';
+  flatItems.forEach((it, idx) => {
+    const tag = it._mode === 'day' ? ' [Dia]' : it._mode === 'night' ? ' [Noche]' : '';
+    const txt = `${it.label || `Render ${idx + 1}`}${tag}`;
+    const o1 = new Option(txt, String(idx));
+    const o2 = new Option(txt, String(idx));
+    selL.add(o1);
+    selR.add(o2);
+  });
+
+  function pickDefaultPairForGroup(grp) {
+    if (grp && grp.day && grp.night) {
+      cmpLeftIdx = grp.day._flatIdx;
+      cmpRightIdx = grp.night._flatIdx;
+      return;
+    }
+    if (grp && grp.items.length >= 2) {
+      cmpLeftIdx = grp.items[0]._flatIdx;
+      cmpRightIdx = grp.items[1]._flatIdx;
+      return;
+    }
+    // Fallback across project: pair current render with the first render of opposite Day/Night mode!
+    const anchor = grp?.items?.[0] || flatItems[0];
+    cmpLeftIdx = anchor._flatIdx;
+    const opp = flatItems.find((x) => x._flatIdx !== anchor._flatIdx && ((anchor._mode === 'day' && x._mode === 'night') || (anchor._mode === 'night' && x._mode === 'day')))
+      || flatItems.find((x) => x._flatIdx !== anchor._flatIdx);
+    cmpRightIdx = opp ? opp._flatIdx : anchor._flatIdx;
+  }
+  pickDefaultPairForGroup(groups[0]);
 
   function renderActiveStage() {
     const grp = groups[activeGroupIdx] || groups[0];
-    const leftPair = grp.day || grp.items[0];
-    const rightPair = grp.night || (grp.items.length > 1 ? grp.items[1] : null);
-    const canCompare = Boolean(leftPair && rightPair && leftPair.url !== rightPair.url);
+    const canCompare = flatItems.length >= 2;
+    if (!activeItem) activeItem = grp.day || grp.items[0];
+    if (activeViewMode === 'compare' && !canCompare) activeViewMode = 'single';
 
-    if (!activeItem || !grp.items.some((x) => x.url === activeItem.url)) {
-      activeItem = leftPair;
-    }
-    if (activeViewMode === 'compare' && !canCompare) {
-      activeViewMode = 'single';
-    }
+    $('activeSceneTitle').textContent = `${grp.title} — ${grp.items.length} ${grp.items.length === 1 ? 'imagen' : 'variantes'}`;
 
-    $('renderStageBar').classList.remove('hidden');
-    $('activeSceneTitle').textContent = `${grp.title} (${grp.items.length} ${grp.items.length === 1 ? 'vista' : 'variantes'})`;
-
-    // Mode buttons in header
     $('btnModeCompare').classList.toggle('hidden', !canCompare);
     $('btnModeDay').classList.toggle('hidden', !grp.day);
     $('btnModeNight').classList.toggle('hidden', !grp.night);
@@ -719,13 +825,19 @@ function initRenderGallery(renders) {
     $('btnModeDay').classList.toggle('active', activeViewMode === 'single' && grp.day && activeItem.url === grp.day.url);
     $('btnModeNight').classList.toggle('active', activeViewMode === 'single' && grp.night && activeItem.url === grp.night.url);
 
-    // Extra variant pills when a scene has multiple variants (e.g. Dia, Noche Calida, Noche Fria, Gamer)
+    // Show free Left/Right comparison pickers when comparing, plus variant pills for current scene
+    const showPickers = activeViewMode === 'compare' && canCompare;
+    $('comparePickers').classList.toggle('hidden', !showPickers);
+    selL.value = String(cmpLeftIdx);
+    selR.value = String(cmpRightIdx);
+
     const pillsWrap = $('variantPills');
     pillsWrap.innerHTML = '';
     if (grp.items.length > 1) {
       grp.items.forEach((it) => {
         const pb = document.createElement('button');
-        pb.className = 'btn sm' + (activeViewMode === 'single' && activeItem.url === it.url ? ' active' : '');
+        pb.type = 'button';
+        pb.className = 'btn sm subtle' + (activeViewMode === 'single' && activeItem.url === it.url ? ' active' : '');
         pb.textContent = it.label || 'Variante';
         pb.onclick = () => {
           activeViewMode = 'single';
@@ -735,14 +847,17 @@ function initRenderGallery(renders) {
         pillsWrap.appendChild(pb);
       });
     }
+    $('compareToolbar').classList.toggle('hidden', !showPickers && grp.items.length <= 1);
 
     if (activeViewMode === 'compare' && canCompare) {
+      const leftItem = flatItems[cmpLeftIdx] || flatItems[0];
+      const rightItem = flatItems[cmpRightIdx] || flatItems[1] || flatItems[0];
       $('singleRenderBox').classList.add('hidden');
       $('compareBox').classList.remove('hidden');
-      $('cmpLeftImg').src = leftPair.url;
-      $('cmpRightImg').src = rightPair.url;
-      $('cmpLeftTag').textContent = leftPair.label || 'Dia';
-      $('cmpRightTag').textContent = rightPair.label || 'Noche';
+      $('cmpLeftImg').src = leftItem.url;
+      $('cmpRightImg').src = rightItem.url;
+      $('cmpLeftTag').textContent = leftItem.label || 'Dia';
+      $('cmpRightTag').textContent = rightItem.label || 'Noche';
       window._applyCompareSplit?.(50);
     } else {
       $('compareBox').classList.add('hidden');
@@ -751,11 +866,21 @@ function initRenderGallery(renders) {
       $('singleRenderImg').alt = activeItem.label || 'Render';
     }
 
-    // Highlight active thumbnail card
     $('renderThumbs').querySelectorAll('.thumb-card').forEach((card, i) => {
       card.classList.toggle('active', i === activeGroupIdx);
     });
   }
+
+  selL.addEventListener('change', () => {
+    cmpLeftIdx = Number(selL.value);
+    activeViewMode = 'compare';
+    renderActiveStage();
+  });
+  selR.addEventListener('change', () => {
+    cmpRightIdx = Number(selR.value);
+    activeViewMode = 'compare';
+    renderActiveStage();
+  });
 
   $('btnModeCompare').onclick = () => { activeViewMode = 'compare'; renderActiveStage(); };
   $('btnModeDay').onclick = () => {
@@ -767,77 +892,64 @@ function initRenderGallery(renders) {
     if (grp?.night) { activeItem = grp.night; activeViewMode = 'single'; renderActiveStage(); }
   };
 
-  // Build scene thumbnail strip (clicking swaps main stage IN-PLACE — zero new tabs!)
+  // Thumbnail strip by scene/room
   const strip = $('renderThumbs');
   strip.innerHTML = '';
   groups.forEach((grp, gIdx) => {
     const cover = grp.day || grp.items[0];
     const card = document.createElement('div');
     card.className = 'thumb-card';
-    const hasBoth = Boolean(grp.day && grp.night);
-    const badgeHtml = hasBoth
-      ? `<span class="thumb-badge">Dia / Noche</span>`
+    const badge = grp.day && grp.night
+      ? '<span class="thumb-badge">Dia / Noche</span>'
       : grp.items.length > 1
         ? `<span class="thumb-badge">${grp.items.length} vistas</span>`
         : '';
-    card.innerHTML = `${badgeHtml}<img src="${cover.url}" alt="${escapeHtml(grp.title)}" /><div class="cap">${escapeHtml(grp.title)}</div>`;
+    card.innerHTML = `${badge}<img src="${cover.url}" alt="${escapeHtml(grp.title)}" loading="lazy" /><div class="cap">${escapeHtml(grp.title)}</div>`;
     card.onclick = () => {
       activeGroupIdx = gIdx;
       activeItem = grp.day || grp.items[0];
+      pickDefaultPairForGroup(grp);
       activeViewMode = (grp.day && grp.night) || grp.items.length >= 2 ? 'compare' : 'single';
       renderActiveStage();
     };
     strip.appendChild(card);
   });
 
-  // --- Fullscreen Lightbox Modal ---
+  // Native <dialog> Lightbox
+  const dlg = $('lightboxDialog');
   let lbFlatIdx = 0;
 
   function showLightboxAt(idx) {
-    lbFlatIdx = (idx + renders.length) % renders.length;
-    const item = renders[lbFlatIdx];
+    lbFlatIdx = (idx + flatItems.length) % flatItems.length;
+    const item = flatItems[lbFlatIdx];
     $('lbImg').src = item.url;
-    $('lbCaption').textContent = `${item.label || 'Render'}  (${lbFlatIdx + 1}/${renders.length})`;
+    $('lbCaption').textContent = `${item.label || 'Render'} (${lbFlatIdx + 1}/${flatItems.length})`;
     $('lbDownload').href = item.url;
     $('lbDownload').download = item.filename || 'render.png';
 
-    // Check if current scene has a Day/Night counterpart for 1-click toggle inside Lightbox
     const grp = groups.find((g) => g.items.some((x) => x._flatIdx === lbFlatIdx));
     const pairBtn = $('lbToggleMode');
     if (grp && grp.day && grp.night) {
       const isNight = grp.night._flatIdx === lbFlatIdx;
-      pairBtn.textContent = isNight ? '☀ Ver version Dia' : '☾ Ver version Noche';
+      pairBtn.textContent = isNight ? 'Ver Dia' : 'Ver Noche';
       pairBtn.classList.remove('hidden');
       pairBtn.onclick = () => showLightboxAt(isNight ? grp.day._flatIdx : grp.night._flatIdx);
     } else {
       pairBtn.classList.add('hidden');
     }
-    $('lightbox').classList.remove('hidden');
+    if (!dlg.open) dlg.showModal();
   }
 
-  function openCurrentInLightbox() {
-    const idx = activeItem && typeof activeItem._flatIdx === 'number' ? activeItem._flatIdx : 0;
-    showLightboxAt(idx);
-  }
-
-  $('btnOpenLightbox').onclick = openCurrentInLightbox;
-  $('singleRenderBox').onclick = openCurrentInLightbox;
+  $('btnOpenLightbox').onclick = () => showLightboxAt(activeViewMode === 'compare' ? cmpLeftIdx : (activeItem?._flatIdx || 0));
+  $('singleRenderBox').onclick = () => showLightboxAt(activeItem?._flatIdx || 0);
   $('lbPrev').onclick = () => showLightboxAt(lbFlatIdx - 1);
   $('lbNext').onclick = () => showLightboxAt(lbFlatIdx + 1);
-  $('lbClose').onclick = () => $('lightbox').classList.add('hidden');
-  $('lightbox').addEventListener('click', (e) => {
-    if (e.target === $('lightbox')) $('lightbox').classList.add('hidden');
-  });
-  window.addEventListener('keydown', (e) => {
-    if ($('lightbox').classList.contains('hidden')) return;
-    if (e.key === 'Escape') $('lightbox').classList.add('hidden');
+  $('lbClose').onclick = () => dlg.close();
+  dlg.addEventListener('keydown', (e) => {
     if (e.key === 'ArrowLeft') showLightboxAt(lbFlatIdx - 1);
     if (e.key === 'ArrowRight') showLightboxAt(lbFlatIdx + 1);
   });
 
-  // Initial stage render
-  activeViewMode = groups[0] && ((groups[0].day && groups[0].night) || groups[0].items.length >= 2) ? 'compare' : 'single';
-  activeItem = groups[0]?.day || groups[0]?.items[0];
   renderActiveStage();
 
   galleryApi = {
@@ -845,258 +957,284 @@ function initRenderGallery(renders) {
       const flNorm = floor ? floor.toLowerCase() : null;
       const rmNorm = room ? room.toLowerCase() : null;
       const cards = $('renderThumbs').querySelectorAll('.thumb-card');
-      let firstMatchIdx = -1;
+      let firstMatch = -1;
       let matchCount = 0;
-
       groups.forEach((grp, idx) => {
         const floorOk = !flNorm || grp.items.some((it) => (it.floor || '').toLowerCase() === flNorm);
         const roomOk = !rmNorm || grp.title.toLowerCase().includes(rmNorm) || grp.items.some((it) =>
           (it.room || '').toLowerCase() === rmNorm || (it.scene || '').toLowerCase().includes(rmNorm) || (it.label || '').toLowerCase().includes(rmNorm)
         );
-        const matched = floorOk && roomOk;
-        if (matched) {
-          matchCount += 1;
-          if (firstMatchIdx === -1) firstMatchIdx = idx;
-        }
-        if (cards[idx]) cards[idx].style.display = matched ? '' : 'none';
+        const ok = floorOk && roomOk;
+        if (ok) { matchCount += 1; if (firstMatch === -1) firstMatch = idx; }
+        if (cards[idx]) cards[idx].style.display = ok ? '' : 'none';
       });
-
-      // Graceful fallback: if filter matches 0 tagged renders, keep all thumbnails visible
       if (matchCount === 0) {
         cards.forEach((c) => { c.style.display = ''; });
-        return;
-      }
-      if (firstMatchIdx >= 0 && firstMatchIdx !== activeGroupIdx) {
-        activeGroupIdx = firstMatchIdx;
-        const grp = groups[activeGroupIdx];
-        activeItem = grp.day || grp.items[0];
-        activeViewMode = (grp.day && grp.night) || grp.items.length >= 2 ? 'compare' : 'single';
+      } else if (firstMatch >= 0 && firstMatch !== activeGroupIdx) {
+        activeGroupIdx = firstMatch;
+        pickDefaultPairForGroup(groups[firstMatch]);
+        activeItem = groups[firstMatch].day || groups[firstMatch].items[0];
         renderActiveStage();
       }
     },
   };
-  return galleryApi;
 }
 
 // =============================================================================
-// 3. COMMENTS, DATA LOADING, SPATIAL EXPLORER, PIN & FEEDBACK
+// 5. PLANS, BUDGET, MELAMINE, SPATIAL EXPLORER & FEEDBACK
 // =============================================================================
 
+function initPlans(plans) {
+  if (!plans || !plans.length) return;
+  $('navTabPlans').classList.remove('hidden');
+  $('mobTabPlans').classList.remove('hidden');
+  $('cntPlans').textContent = String(plans.length);
+
+  const tabs = $('planTabs');
+  tabs.innerHTML = '';
+
+  function openPlan(idx) {
+    const p = plans[idx];
+    if (!p) return;
+    $('pdfFrame').src = p.url;
+    $('pdfDownloadBtn').href = p.url;
+    $('pdfDownloadBtn').download = p.filename || 'plano.pdf';
+    $('pdfOpenNewBtn').href = p.url;
+    $('pdfMobileBtn').href = p.url;
+    tabs.querySelectorAll('.btn').forEach((b, i) => b.classList.toggle('active', i === idx));
+  }
+
+  plans.forEach((p, idx) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'btn sm';
+    b.textContent = p.label || `Lamina ${idx + 1}`;
+    b.onclick = () => openPlan(idx);
+    tabs.appendChild(b);
+  });
+  openPlan(0);
+
+  plansApi = {
+    filterByFloor(floorName) {
+      const flNorm = floorName ? floorName.toLowerCase() : null;
+      const btns = tabs.querySelectorAll('.btn');
+      let firstIdx = -1;
+      let matched = 0;
+      plans.forEach((p, idx) => {
+        const ok = !flNorm || !p.floor || p.floor.toLowerCase() === flNorm;
+        if (ok) { matched += 1; if (firstIdx === -1) firstIdx = idx; }
+        if (btns[idx]) btns[idx].style.display = ok ? '' : 'none';
+      });
+      if (matched === 0) btns.forEach((b) => { b.style.display = ''; });
+      else if (firstIdx >= 0) openPlan(firstIdx);
+    },
+  };
+}
+
+function initBudgetAndMelamine(manifest) {
+  let hasCosts = false;
+  if (manifest.budget) {
+    hasCosts = true;
+    $('secBudget').classList.remove('hidden');
+    const sym = manifest.budget.currency_symbol || 'S/';
+    $('budgetTotalPill').textContent = `Total: ${sym} ${Number(manifest.budget.grand_total || 0).toFixed(2)}`;
+    const boq = manifest.boq_summary || {};
+    const metrics = [];
+    if (boq.floor_area_m2) metrics.push(['Area Piso', `${Number(boq.floor_area_m2).toFixed(2)} m²`]);
+    if (boq.walls_net_paint_area_m2) metrics.push(['Muros Pintura', `${Number(boq.walls_net_paint_area_m2).toFixed(2)} m²`]);
+    if (boq.baseboard_perimeter_ml) metrics.push(['Zocalo', `${Number(boq.baseboard_perimeter_ml).toFixed(2)} ml`]);
+    if (manifest.budget.subtotal) metrics.push(['Subtotal', `${sym} ${Number(manifest.budget.subtotal).toFixed(2)}`]);
+    $('boqMetrics').innerHTML = metrics.map(([k, v]) => `<div class="metric-box"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('');
+    $('budgetTbody').innerHTML = (manifest.budget.line_items || []).map((it) => `
+      <tr>
+        <td>${escapeHtml(it.item)}</td>
+        <td>${escapeHtml(it.unit)}</td>
+        <td class="num">${Number(it.quantity).toFixed(2)}</td>
+        <td class="num">${sym} ${Number(it.unit_price).toFixed(2)}</td>
+        <td class="num"><strong>${sym} ${Number(it.subtotal).toFixed(2)}</strong></td>
+      </tr>
+    `).join('');
+  }
+  if (manifest.melamine) {
+    hasCosts = true;
+    $('secMelamine').classList.remove('hidden');
+    const m = manifest.melamine;
+    const stats = [
+      ['Planchas 18 mm', `${m.sheets_melamina_18mm || 0} und`],
+      ['Aprovechamiento', `${m.sheet_utilization_pct || 0}%`],
+      ['Tapacanto 2 mm', `${m.edge_band_2mm_ml || 0} ml`],
+      ['Piezas Totales', `${m.total_pieces || 0}`],
+    ];
+    $('melMetrics').innerHTML = stats.map(([k, v]) => `<div class="metric-box"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('');
+    if (m.diagram_url) {
+      $('melDiagram').src = m.diagram_url;
+      $('melDiagram').classList.remove('hidden');
+    }
+  }
+  if (hasCosts) {
+    $('navTabCosts').classList.remove('hidden');
+    $('mobTabCosts').classList.remove('hidden');
+  }
+}
+
+function initSpatialExplorer(floors = [], rooms = []) {
+  const hasFloors = Array.isArray(floors) && floors.length > 1;
+  const hasRooms = Array.isArray(rooms) && rooms.length > 0;
+  if (!hasFloors && !hasRooms) return;
+
+  $('dockTabSpatial').classList.remove('hidden');
+  let selectedFloor = null;
+  let selectedRoom = null;
+
+  function renderFloorBtns() {
+    if (!hasFloors) return;
+    $('floorRow').classList.remove('hidden');
+    const wrap = $('floorBtns');
+    wrap.innerHTML = '';
+    const mk = (label, val) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn sm' + (selectedFloor === val ? ' active' : '');
+      b.textContent = label;
+      b.onclick = () => {
+        selectedFloor = val;
+        selectedRoom = null;
+        renderFloorBtns();
+        renderRoomBtns();
+        viewerApi?.setFloorFilter?.(val);
+        galleryApi?.filterBy?.({ floor: val, room: null });
+        plansApi?.filterByFloor?.(val);
+      };
+      return b;
+    };
+    wrap.appendChild(mk('Todos los niveles', null));
+    floors.forEach((f) => wrap.appendChild(mk(f, f)));
+  }
+
+  function renderRoomBtns() {
+    if (!hasRooms) return;
+    $('roomRow').classList.remove('hidden');
+    const wrap = $('roomBtns');
+    wrap.innerHTML = '';
+    const filtered = selectedFloor ? rooms.filter((r) => !r.floor || r.floor.toLowerCase() === selectedFloor.toLowerCase()) : rooms;
+    const allBtn = document.createElement('button');
+    allBtn.type = 'button';
+    allBtn.className = 'btn sm' + (!selectedRoom ? ' active' : '');
+    allBtn.textContent = 'Todos';
+    allBtn.onclick = () => {
+      selectedRoom = null;
+      renderRoomBtns();
+      viewerApi?.setFloorFilter?.(selectedFloor);
+      galleryApi?.filterBy?.({ floor: selectedFloor, room: null });
+    };
+    wrap.appendChild(allBtn);
+    filtered.forEach((rm) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn sm' + (selectedRoom && selectedRoom.name === rm.name ? ' active' : '');
+      b.textContent = rm.name;
+      b.onclick = () => selectRoom(rm);
+      wrap.appendChild(b);
+    });
+  }
+
+  function selectRoom(rm) {
+    selectedRoom = rm;
+    if (rm.floor && hasFloors && selectedFloor && rm.floor.toLowerCase() !== selectedFloor.toLowerCase()) {
+      selectedFloor = rm.floor;
+      renderFloorBtns();
+    }
+    renderRoomBtns();
+    viewerApi?.focusRoom?.(rm);
+    galleryApi?.filterBy?.({ floor: selectedFloor || rm.floor || null, room: rm.render_scene || rm.name });
+    showToast(`Ambiente: ${rm.name}`);
+  }
+
+  renderFloorBtns();
+  renderRoomBtns();
+  window._selectSpatialRoom = selectRoom;
+}
+
 function renderComments(comments) {
-  const list = $('commentsList');
+  $('cntComments').textContent = String((comments || []).length);
+  const el = $('commentsList');
   if (!comments || !comments.length) {
-    list.innerHTML = '<div style="color:var(--muted); font-size:13px;">Aun no hay comentarios en este proyecto.</div>';
+    el.innerHTML = '<div style="color:var(--muted); font-size:13px;">Aun no hay comentarios. Escribe aqui tus observaciones para el estudio.</div>';
     return;
   }
-  list.innerHTML = comments.map((c) => `
+  el.innerHTML = comments.map((c) => `
     <div class="comment-item">
       <div class="comment-meta">
         <span><strong>${escapeHtml(c.author_name)}</strong> &bull; ${escapeHtml(c.section)}</span>
-        <span>${c.resolved ? 'Resuelto' : 'Abierto'} &bull; ${escapeHtml(c.created_at)}</span>
+        <span>${escapeHtml(c.created_at)}${c.resolved ? ' &bull; Resuelto' : ''}</span>
       </div>
-      <div style="font-size:13px;">${escapeHtml(c.message)}</div>
+      <div style="font-size:13.5px;">${escapeHtml(c.message)}</div>
     </div>
   `).join('');
 }
 
+// =============================================================================
+// 6. LOAD PROJECT & INITIALIZE WORKSPACE
+// =============================================================================
+
 async function loadProject() {
-  const resp = await fetch(`/api/p/${encodeURIComponent(slug)}/data`);
-  if (!resp.ok) {
+  try {
+    const resp = await fetch(`/api/p/${encodeURIComponent(slug)}/data`);
+    if (resp.status === 404) {
+      $('errorGate').classList.remove('hidden');
+      return;
+    }
+    const data = await resp.json();
+    applyBranding(data.branding);
+
+    if (data.locked) {
+      $('gateTitle').textContent = data.title || 'Proyecto Protegido';
+      $('pinGate').classList.remove('hidden');
+      return;
+    }
+
+    projectData = data;
+    $('pinGate').classList.add('hidden');
+    $('errorGate').classList.add('hidden');
+    $('showcaseMain').classList.remove('hidden');
+    $('mobileBottomNav').classList.remove('hidden');
+
+    document.title = `${data.title} — ${data.branding?.studio_name || 'Portal 3D'}`;
+    $('projTitle').textContent = data.title;
+    const metaParts = [];
+    if (data.client_name) metaParts.push(`Cliente: ${data.client_name}`);
+    if (data.location) metaParts.push(data.location);
+    if (data.updated_at) metaParts.push(`Actualizado: ${data.updated_at.slice(0, 10)}`);
+    $('projMeta').textContent = metaParts.join('  |  ');
+    if (data.description) {
+      $('projDesc').textContent = data.description;
+      $('projDesc').classList.remove('hidden');
+    }
+    updateStatusPill(data.approval_status);
+    applyBranding(data.branding);
+
+    const m = data.manifest || {};
+    const has3d = Boolean(m.model_glb);
+    const hasRenders = Boolean(m.renders && m.renders.length);
+    const hasPlans = Boolean(m.plans && m.plans.length);
+
+    if (has3d) {
+      $('navTab3d').classList.remove('hidden');
+      $('mobTab3d').classList.remove('hidden');
+      init3DViewer(m.model_glb, m.cameras || [], m.section_planes || [], m.rooms || [], (rm) => window._selectSpatialRoom?.(rm));
+    }
+    if (hasRenders) initRenderGallery(m.renders);
+    if (hasPlans) initPlans(m.plans);
+    initBudgetAndMelamine(m);
+    initSpatialExplorer(m.floors || [], m.rooms || []);
+    renderComments(data.comments || []);
+
+    // Open the richest available primary tab cleanly!
+    const defaultView = has3d ? '3d' : hasRenders ? 'renders' : hasPlans ? 'plans' : 'feedback';
+    selectMainView(defaultView);
+  } catch {
     $('errorGate').classList.remove('hidden');
-    return;
   }
-  const data = await resp.json();
-  applyBranding(data.branding);
-  document.title = `${data.title} — ${data.branding?.studio_name || 'Studio 3D'}`;
-
-  if (data.locked) {
-    $('gateTitle').textContent = data.title || 'Proyecto Privado';
-    $('pinGate').classList.remove('hidden');
-    return;
-  }
-
-  $('pinGate').classList.add('hidden');
-  $('showcaseMain').classList.remove('hidden');
-  $('projTitle').textContent = data.title;
-  $('projMeta').textContent = [data.client_name, data.location, `Actualizado: ${data.updated_at}`].filter(Boolean).join('  •  ');
-  if (data.description) {
-    $('projDesc').textContent = data.description;
-    $('projDesc').classList.remove('hidden');
-  }
-  renderStatusPill(data.approval_status);
-  if (data.client_name && !$('cAuthor').value) $('cAuthor').value = data.client_name;
-
-  const m = data.manifest || {};
-  const floors = m.floors || [];
-  const rooms = m.rooms || [];
-
-  // Plan tab selector helper (so choosing a Floor can switch PDF plan automatically)
-  const planButtons = [];
-  const plans = m.plans || [];
-
-  function selectSpatialState(floorName, roomObj = null) {
-    // 1. Update Floor buttons UI
-    $('floorBtns').querySelectorAll('.btn').forEach((b) => {
-      const bf = b.dataset.floor || '';
-      b.classList.toggle('active', (floorName || '') === bf);
-    });
-
-    // 2. Rebuild Room chips filtered by active floor
-    const roomBtns = $('roomBtns');
-    roomBtns.innerHTML = '';
-    const filteredRooms = floorName
-      ? rooms.filter((r) => !r.floor || r.floor.toLowerCase() === floorName.toLowerCase())
-      : rooms;
-    if (filteredRooms.length > 0) {
-      const allBtn = document.createElement('button');
-      allBtn.className = 'btn sm' + (!roomObj ? ' active' : '');
-      allBtn.textContent = 'Todos los ambientes';
-      allBtn.onclick = () => selectSpatialState(floorName, null);
-      roomBtns.appendChild(allBtn);
-
-      filteredRooms.forEach((rm) => {
-        const rb = document.createElement('button');
-        rb.className = 'btn sm' + (roomObj && roomObj.name === rm.name ? ' active' : '');
-        rb.textContent = rm.name;
-        rb.onclick = () => selectSpatialState(rm.floor || floorName, rm);
-        roomBtns.appendChild(rb);
-      });
-    }
-
-    // 3. Sync 3D Viewer (Floor filter + Room camera flight)
-    if (viewerApi) {
-      if (roomObj) {
-        viewerApi.setFloorFilter(roomObj.floor || floorName || null);
-        viewerApi.focusRoom(roomObj);
-      } else {
-        viewerApi.setFloorFilter(floorName || null);
-      }
-    }
-
-    // 4. Sync Render Gallery (filter by Floor / Room)
-    if (galleryApi) {
-      galleryApi.filterBy({ floor: floorName || null, room: roomObj ? (roomObj.render_scene || roomObj.name) : null });
-    }
-
-    // 5. Sync PDF Plans tab when a plan matches the chosen floor
-    if (floorName && planButtons.length > 0) {
-      const matchPlan = planButtons.find((pb) => (pb.plan.floor || '').toLowerCase() === floorName.toLowerCase());
-      if (matchPlan) matchPlan.btn.click();
-    }
-  }
-
-  // 0. Multi-Floor & Multi-Room Spatial Explorer Bar (shown when >1 floor OR >=2 rooms)
-  if (floors.length > 1 || rooms.length >= 2) {
-    $('spatialNavBar').classList.remove('hidden');
-    if (floors.length > 1) {
-      $('floorRow').classList.remove('hidden');
-      const fWrap = $('floorBtns');
-      fWrap.innerHTML = '';
-      const allFl = document.createElement('button');
-      allFl.className = 'btn sm active';
-      allFl.dataset.floor = '';
-      allFl.textContent = 'Todos los pisos';
-      allFl.onclick = () => selectSpatialState(null, null);
-      fWrap.appendChild(allFl);
-
-      floors.forEach((fl) => {
-        const fb = document.createElement('button');
-        fb.className = 'btn sm';
-        fb.dataset.floor = fl.name;
-        fb.textContent = fl.name;
-        fb.onclick = () => selectSpatialState(fl.name, null);
-        fWrap.appendChild(fb);
-      });
-    }
-    if (rooms.length >= 2) {
-      $('roomRow').classList.remove('hidden');
-    }
-  }
-
-  // 1. 3D Model + Multi-Floor + 3D Hotspots + SectionPlanes + Auto-Tour
-  if (m.model_glb) {
-    $('sec3d').classList.remove('hidden');
-    initThreeViewer(m.model_glb, m.cameras || [], m.section_planes || [], floors, rooms, (clickedRoom) => {
-      selectSpatialState(clickedRoom.floor || null, clickedRoom);
-      showToast(`Ambiente: ${clickedRoom.name}${clickedRoom.floor ? ' — ' + clickedRoom.floor : ''}`);
-    });
-  }
-
-  // 2. Renders + In-Place Day/Night Comparison & Lightbox
-  if ((m.renders || []).length >= 1) {
-    initRenderGallery(m.renders);
-  }
-
-  // 3. Architectural Plans (PDF)
-  if (plans.length >= 1) {
-    $('secPlans').classList.remove('hidden');
-    const tabs = $('planTabs');
-    tabs.innerHTML = '';
-    function selectPlan(p, btn) {
-      tabs.querySelectorAll('.btn').forEach((b) => b.classList.remove('active'));
-      btn.classList.add('active');
-      $('pdfFrame').src = p.url;
-      $('pdfDownloadBtn').href = p.url;
-      $('pdfDownloadBtn').textContent = `Descargar ${p.label}`;
-    }
-    plans.forEach((p, idx) => {
-      const btn = document.createElement('button');
-      btn.className = 'btn sm';
-      btn.textContent = p.floor ? `${p.label} (${p.floor})` : p.label;
-      btn.onclick = () => selectPlan(p, btn);
-      tabs.appendChild(btn);
-      planButtons.push({ plan: p, btn });
-      if (idx === 0) selectPlan(p, btn);
-    });
-  }
-
-  // Populate initial room chips after viewer/gallery/plans are wired
-  if (floors.length > 1 || rooms.length >= 2) {
-    selectSpatialState(null, null);
-  }
-
-  // 4. Optional Budget (only present when show_budget=true on server!)
-  if (data.show_budget && m.budget) {
-    $('secBudget').classList.remove('hidden');
-    const b = m.budget;
-    const sym = b.currency_symbol || 'S/';
-    $('budgetTotalPill').textContent = `Total Estimado: ${sym} ${Number(b.grand_total || 0).toLocaleString('es-PE', { minimumFractionDigits: 2 })}`;
-    const boq = m.boq_summary || {};
-    const metricEntries = [
-      boq.floor_area_m2 ? ['Area Piso', `${boq.floor_area_m2} m²`] : null,
-      boq.walls_net_paint_area_m2 ? ['Pintura Neta', `${boq.walls_net_paint_area_m2} m²`] : null,
-      boq.baseboard_perimeter_ml ? ['Zocalo Neto', `${boq.baseboard_perimeter_ml} ml`] : null,
-      ['Costo Directo', `${sym} ${Number(b.direct_cost || 0).toFixed(2)}`],
-    ].filter(Boolean);
-    $('boqMetrics').innerHTML = metricEntries.map(([k, v]) => `<div class="metric-box"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('');
-    $('budgetTbody').innerHTML = (b.line_items || []).map((ln) => `
-      <tr>
-        <td>${escapeHtml(ln.partida)}</td>
-        <td>${escapeHtml(ln.unit)}</td>
-        <td class="num">${ln.quantity}</td>
-        <td class="num">${sym} ${Number(ln.unit_price).toFixed(2)}</td>
-        <td class="num"><strong>${sym} ${Number(ln.subtotal).toFixed(2)}</strong></td>
-      </tr>
-    `).join('');
-  }
-
-  // 5. Optional Melamine Cutlist (only present when show_melamine=true on server!)
-  if (data.show_melamine && m.melamine) {
-    $('secMelamine').classList.remove('hidden');
-    const mel = m.melamine;
-    $('melMetrics').innerHTML = [
-      ['Planchas 18mm (2.44x1.83m)', mel.sheets_melamina_18mm ?? '-'],
-      ['Planchas MDF 3mm', mel.sheets_mdf_3mm ?? '-'],
-      ['Tapacanto 2mm (+10%)', `${mel.tapacanto_2mm_buy_ml ?? 0} ml`],
-      ['Aprovechamiento', `${mel.average_utilization_pct ?? 0}%`],
-    ].map(([k, v]) => `<div class="metric-box"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('');
-    if (mel.diagram_url) {
-      $('melDiagram').src = mel.diagram_url;
-      $('melDiagram').classList.remove('hidden');
-    }
-  }
-
-  renderComments(data.comments || []);
 }
 
 $('pinForm').addEventListener('submit', async (e) => {
@@ -1108,34 +1246,64 @@ $('pinForm').addEventListener('submit', async (e) => {
     body: JSON.stringify({ pin: $('pinInput').value }),
   });
   if (!resp.ok) {
-    $('pinError').textContent = 'PIN incorrecto. Intenta nuevamente.';
+    $('pinError').textContent = 'PIN incorrecto. Verifica con el estudio.';
     return;
   }
   loadProject();
 });
 
-async function sendFeedback(approvalStatus = null) {
-  const author = $('cAuthor').value.trim() || 'Cliente';
-  const section = $('cSection').value;
-  const message = $('cMessage').value.trim();
-  if (!approvalStatus && !message) return;
-
+$('commentForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
   const resp = await fetch(`/api/p/${encodeURIComponent(slug)}/feedback`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ author_name: author, section, message, approval_status: approvalStatus }),
+    body: JSON.stringify({
+      author_name: $('cAuthor').value,
+      section: $('cSection').value,
+      message: $('cMessage').value,
+    }),
   });
   if (resp.ok) {
-    const res = await resp.json();
+    const out = await resp.json();
     $('cMessage').value = '';
-    renderStatusPill(res.approval_status);
-    showToast(approvalStatus === 'approved' ? 'Propuesta aprobada. Gracias!' : 'Comentario enviado al estudio.');
-    loadProject();
+    if (out.comment) {
+      projectData.comments = [out.comment, ...(projectData.comments || [])];
+      renderComments(projectData.comments);
+    }
+    showToast('Comentario enviado al estudio.');
+  } else {
+    showToast('No se pudo enviar el comentario.');
+  }
+});
+
+async function submitApproval(status) {
+  const author = $('cAuthor').value.trim() || projectData?.client_name || 'Cliente';
+  const note = $('cMessage').value.trim();
+  const resp = await fetch(`/api/p/${encodeURIComponent(slug)}/feedback`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      author_name: author,
+      section: 'General',
+      message: note || (status === 'approved' ? 'Propuesta aprobada por el cliente.' : 'El cliente solicito ajustes.'),
+      approval_status: status,
+    }),
+  });
+  if (resp.ok) {
+    const out = await resp.json();
+    updateStatusPill(out.approval_status || status);
+    $('cMessage').value = '';
+    if (out.comment) {
+      projectData.comments = [out.comment, ...(projectData.comments || [])];
+      renderComments(projectData.comments);
+    }
+    showToast(status === 'approved' ? 'Propuesta aprobada. Gracias!' : 'Solicitud de ajustes enviada.');
+  } else {
+    showToast('No se pudo registrar la aprobacion.');
   }
 }
 
-$('commentForm').addEventListener('submit', (e) => { e.preventDefault(); sendFeedback(null); });
-$('btnApprove').addEventListener('click', () => sendFeedback('approved'));
-$('btnRequestChanges').addEventListener('click', () => sendFeedback('changes_requested'));
+$('btnApprove').onclick = () => submitApproval('approved');
+$('btnRequestChanges').onclick = () => submitApproval('changes_requested');
 
 loadProject();

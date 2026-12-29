@@ -138,12 +138,12 @@ def test_portal_v130_section_planes_and_grouped_day_night_renders(tmp_path: Path
     assert m["renders"][0]["mode"] == "day"
     assert m["renders"][1]["mode"] == "night"
 
-    # Verify v1.3.0 UI controls exist in served HTML & JS
+    # Verify v1.3.0+ UI controls exist in served HTML & JS
     html = client.get("/p/estudio-v130").text
-    assert 'id="clipDrawer"' in html
+    assert 'id="dockCuts"' in html
     assert 'id="btnTourPlay"' in html
     assert 'id="btnRecordVideo"' in html
-    assert 'id="lightbox"' in html
+    assert 'id="lightboxDialog"' in html
     js = client.get("/static/client.js").text
     assert "localClippingEnabled = true" in js
     assert "groupRendersByScene" in js

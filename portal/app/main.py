@@ -35,7 +35,7 @@ BRAND_DIR.mkdir(parents=True, exist_ok=True)
 
 db = PortalDB(DATA_DIR / "portal.db")
 
-app = FastAPI(title="Interior CAD 3D Studio Portal", version="1.8.0", docs_url=None, redoc_url=None)
+app = FastAPI(title="Interior CAD 3D Studio Portal", version="1.9.0", docs_url=None, redoc_url=None)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 ADMIN_COOKIE = "icp_admin_sess"
@@ -92,7 +92,7 @@ def _branding_payload() -> dict[str, Any]:
 
 @app.get("/health")
 def health() -> dict[str, Any]:
-    return {"status": "ok", "version": "1.8.0"}
+    return {"status": "ok", "version": "1.9.0"}
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -517,3 +517,248 @@ async def admin_upload_logo(request: Request, logo: UploadFile = File(...)) -> d
         shutil.copyfileobj(logo.file, f)
     db.update_branding(logo_filename=fname)
     return _branding_payload()
+
+
+# --- Admin Render & Plan Asset Management (v1.9.0) ---
+
+
+class RenderMetaItem(BaseModel):
+    filename: str
+    label: str | None = None
+    scene: str | None = None
+    mode: str | None = None  # "day" | "night" | "other"
+    floor: str | None = None
+    room: str | None = None
+
+
+class AdminRendersUpdateRequest(BaseModel):
+    renders: list[RenderMetaItem]
+
+
+@app.put("/api/admin/projects/{slug}/renders")
+def admin_update_project_renders(slug: str, body: AdminRendersUpdateRequest, request: Request) -> dict[str, Any]:
+    """Update render ordering, labels, scene pairing (Day/Night sync), floor, and room tags."""
+    _require_admin(request)
+    s = _safe_slug(slug)
+    proj = db.get_project(s)
+    if not proj:
+        raise HTTPException(status_code=404, detail="Proyecto no encontrado.")
+
+    manifest = dict(proj.get("manifest") or {})
+    existing_by_fn = {str(r.get("filename")): r for r in (manifest.get("renders") or []) if r.get("filename")}
+    updated_renders: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in body.renders:
+        fn = _safe_filename(item.filename)
+        if fn in seen or fn not in existing_by_fn:
+            continue
+        seen.add(fn)
+        base = dict(existing_by_fn[fn])
+        if item.label is not None:
+            base["label"] = item.label.strip()[:120] or base.get("label") or Path(fn).stem
+        if item.scene is not None:
+            sc = item.scene.strip()[:80]
+            if sc:
+                base["scene"] = sc
+            else:
+                base.pop("scene", None)
+        if item.mode is not None:
+            md = item.mode.strip().lower()
+            if md in ("day", "night", "other"):
+                base["mode"] = md
+            else:
+                base.pop("mode", None)
+        if item.floor is not None:
+            fl = item.floor.strip()[:60]
+            if fl:
+                base["floor"] = fl
+            else:
+                base.pop("floor", None)
+        if item.room is not None:
+            rm = item.room.strip()[:80]
+            if rm:
+                base["room"] = rm
+            else:
+                base.pop("room", None)
+        updated_renders.append(base)
+
+    # Preserve any existing render not listed (safe non-destructive reorder/update)
+    for fn, base in existing_by_fn.items():
+        if fn not in seen:
+            updated_renders.append(base)
+
+    manifest["renders"] = updated_renders
+    db.update_project_manifest(s, manifest)
+    return {"ok": True, "slug": s, "renders": updated_renders}
+
+
+@app.post("/api/admin/projects/{slug}/renders")
+async def admin_upload_project_renders(
+    slug: str,
+    request: Request,
+    files: list[UploadFile] = File(...),
+    scene: str = Form(default=""),
+    mode: str = Form(default=""),
+    floor: str = Form(default=""),
+    room: str = Form(default=""),
+) -> dict[str, Any]:
+    """Upload one or more renders directly from /admin and attach optional scene/Day/Night metadata."""
+    _require_admin(request)
+    s = _safe_slug(slug)
+    proj = db.get_project(s)
+    if not proj:
+        raise HTTPException(status_code=404, detail="Proyecto no encontrado.")
+
+    renders_dir = (UPLOADS_DIR / s / "renders").resolve()
+    renders_dir.mkdir(parents=True, exist_ok=True)
+    manifest = dict(proj.get("manifest") or {})
+    renders_list = list(manifest.get("renders") or [])
+    existing_fns = {str(r.get("filename")) for r in renders_list}
+
+    added: list[dict[str, Any]] = []
+    for idx, rf in enumerate(files):
+        if not rf.filename:
+            continue
+        ext = Path(rf.filename).suffix.lower()
+        if ext not in (".png", ".jpg", ".jpeg", ".webp"):
+            raise HTTPException(status_code=400, detail=f"Formato no permitido: {ext}")
+        fname = _safe_filename(rf.filename, f"render_{len(renders_list) + idx + 1}{ext}")
+        # Prevent silent overwrite collision when uploading similarly named files
+        stem = Path(fname).stem
+        suffix = Path(fname).suffix
+        c = 1
+        while fname in existing_fns:
+            fname = f"{stem}_{c}{suffix}"
+            c += 1
+        dst = (renders_dir / fname).resolve()
+        if dst.parent != renders_dir:
+            raise HTTPException(status_code=400, detail="Nombre de archivo invalido.")
+        with dst.open("wb") as f:
+            shutil.copyfileobj(rf.file, f)
+
+        entry: dict[str, Any] = {
+            "label": Path(rf.filename).stem.replace("_", " ").replace("-", " ").strip().title()[:100] or fname,
+            "filename": fname,
+            "url": f"/files/{s}/renders/{fname}",
+        }
+        if scene.strip():
+            entry["scene"] = scene.strip()[:80]
+        if mode.strip().lower() in ("day", "night", "other"):
+            entry["mode"] = mode.strip().lower()
+        if floor.strip():
+            entry["floor"] = floor.strip()[:60]
+        if room.strip():
+            entry["room"] = room.strip()[:80]
+        renders_list.append(entry)
+        existing_fns.add(fname)
+        added.append(entry)
+
+    manifest["renders"] = renders_list
+    db.update_project_manifest(s, manifest)
+    return {"ok": True, "slug": s, "added": added, "renders": renders_list}
+
+
+@app.delete("/api/admin/projects/{slug}/renders/{filename}")
+def admin_delete_project_render(slug: str, filename: str, request: Request) -> dict[str, Any]:
+    """Delete a single render from a project."""
+    _require_admin(request)
+    s = _safe_slug(slug)
+    proj = db.get_project(s)
+    if not proj:
+        raise HTTPException(status_code=404, detail="Proyecto no encontrado.")
+
+    fn = _safe_filename(filename)
+    manifest = dict(proj.get("manifest") or {})
+    old_renders = list(manifest.get("renders") or [])
+    new_renders = [r for r in old_renders if str(r.get("filename")) != fn]
+    if len(new_renders) == len(old_renders):
+        raise HTTPException(status_code=404, detail="Render no encontrado.")
+
+    renders_dir = (UPLOADS_DIR / s / "renders").resolve()
+    target = (renders_dir / fn).resolve()
+    if target.exists() and target.parent == renders_dir:
+        target.unlink(missing_ok=True)
+
+    manifest["renders"] = new_renders
+    db.update_project_manifest(s, manifest)
+    return {"deleted": True, "filename": fn, "renders": new_renders}
+
+
+@app.post("/api/admin/projects/{slug}/plans")
+async def admin_upload_project_plans(
+    slug: str,
+    request: Request,
+    files: list[UploadFile] = File(...),
+    floor: str = Form(default=""),
+) -> dict[str, Any]:
+    """Upload one or more PDF plan sheets directly from /admin."""
+    _require_admin(request)
+    s = _safe_slug(slug)
+    proj = db.get_project(s)
+    if not proj:
+        raise HTTPException(status_code=404, detail="Proyecto no encontrado.")
+
+    plans_dir = (UPLOADS_DIR / s / "plans").resolve()
+    plans_dir.mkdir(parents=True, exist_ok=True)
+    manifest = dict(proj.get("manifest") or {})
+    plans_list = list(manifest.get("plans") or [])
+    existing_fns = {str(p.get("filename")) for p in plans_list}
+
+    added: list[dict[str, Any]] = []
+    for idx, pf in enumerate(files):
+        if not pf.filename:
+            continue
+        if Path(pf.filename).suffix.lower() != ".pdf":
+            raise HTTPException(status_code=400, detail="Solo se permiten planos en formato PDF.")
+        fname = _safe_filename(pf.filename, f"plano_{len(plans_list) + idx + 1}.pdf")
+        stem = Path(fname).stem
+        c = 1
+        while fname in existing_fns:
+            fname = f"{stem}_{c}.pdf"
+            c += 1
+        dst = (plans_dir / fname).resolve()
+        if dst.parent != plans_dir:
+            raise HTTPException(status_code=400, detail="Nombre de archivo invalido.")
+        with dst.open("wb") as f:
+            shutil.copyfileobj(pf.file, f)
+
+        entry: dict[str, Any] = {
+            "label": Path(pf.filename).stem.replace("_", " ").replace("-", " ").strip().upper()[:100] or fname,
+            "filename": fname,
+            "url": f"/files/{s}/plans/{fname}",
+        }
+        if floor.strip():
+            entry["floor"] = floor.strip()[:60]
+        plans_list.append(entry)
+        existing_fns.add(fname)
+        added.append(entry)
+
+    manifest["plans"] = plans_list
+    db.update_project_manifest(s, manifest)
+    return {"ok": True, "slug": s, "added": added, "plans": plans_list}
+
+
+@app.delete("/api/admin/projects/{slug}/plans/{filename}")
+def admin_delete_project_plan(slug: str, filename: str, request: Request) -> dict[str, Any]:
+    """Delete a single PDF plan from a project."""
+    _require_admin(request)
+    s = _safe_slug(slug)
+    proj = db.get_project(s)
+    if not proj:
+        raise HTTPException(status_code=404, detail="Proyecto no encontrado.")
+
+    fn = _safe_filename(filename)
+    manifest = dict(proj.get("manifest") or {})
+    old_plans = list(manifest.get("plans") or [])
+    new_plans = [p for p in old_plans if str(p.get("filename")) != fn]
+    if len(new_plans) == len(old_plans):
+        raise HTTPException(status_code=404, detail="Plano no encontrado.")
+
+    plans_dir = (UPLOADS_DIR / s / "plans").resolve()
+    target = (plans_dir / fn).resolve()
+    if target.exists() and target.parent == plans_dir:
+        target.unlink(missing_ok=True)
+
+    manifest["plans"] = new_plans
+    db.update_project_manifest(s, manifest)
+    return {"deleted": True, "filename": fn, "plans": new_plans}

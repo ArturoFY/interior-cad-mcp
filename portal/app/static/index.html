@@ -1,57 +1,84 @@
 <!DOCTYPE html>
-<html lang="es">
+<html lang="es" data-theme="light">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="color-scheme" content="light dark" />
   <title>Portal de Proyectos 3D</title>
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('icp_theme');
+        document.documentElement.dataset.theme = saved === 'dark' ? 'dark' : 'light';
+      } catch (e) {}
+    })();
+  </script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/static/studio.css" />
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
-      <img id="brandLogo" class="brand-logo hidden" alt="Logo" />
+      <img id="brandLogo" class="brand-logo hidden" alt="Logo del estudio" />
       <div id="brandMark" class="brand-mark">3D</div>
-      <div>
+      <div class="brand-text">
         <div id="brandName" class="brand-title">ATELIER 3D STUDIO</div>
         <div id="brandTagline" class="brand-sub">Arquitectura &amp; Diseno Interior 3D</div>
       </div>
     </div>
-    <a class="btn sm" href="/admin">Panel Admin</a>
+    <div class="topbar-actions">
+      <button id="btnThemeToggle" type="button" class="btn sm icon-only" aria-label="Cambiar modo dia o noche" title="Cambiar modo Dia / Noche">
+        <svg id="icoSun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+        <svg id="icoMoon" class="hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+      </button>
+      <a class="btn sm" href="/admin">Panel Admin</a>
+    </div>
   </header>
 
   <main class="center-gate">
     <div class="gate-card">
-      <div style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.14em; color: var(--accent); margin-bottom: 10px;">Presentacion Interactiva</div>
-      <h1 style="font-size: 24px; margin-bottom: 10px;">Portal de Clientes 3D</h1>
-      <p style="color: var(--muted); font-size: 13px; margin-bottom: 22px;">
-        Abre el enlace privado que recibiste por WhatsApp o ingresa el codigo de tu proyecto.
+      <div class="gate-eyebrow">Presentacion Interactiva</div>
+      <h1 style="font-size: 24px; margin-bottom: 10px;">Portal de Proyectos 3D</h1>
+      <p style="color: var(--muted); font-size: 13.5px; margin: 0 0 20px;">
+        Explora tu recorrido 3D interactivo, compara renders de dia y noche y revisa tus planos arquitectonicos ingresando el codigo de tu proyecto.
       </p>
       <form id="jumpForm" style="display: flex; gap: 8px;">
-        <input id="slugInput" type="text" placeholder="ej. estudio-ninos-2026" required />
+        <input id="slugInput" type="text" placeholder="ej. estudio-infantil-2026" required />
         <button class="btn primary" type="submit">Abrir</button>
       </form>
     </div>
   </main>
 
   <script>
-    fetch('/api/branding').then(r => r.json()).then(b => {
+    function applyTheme(t) {
+      var next = t === 'dark' ? 'dark' : 'light';
+      document.documentElement.dataset.theme = next;
+      try { localStorage.setItem('icp_theme', next); } catch (e) {}
+      document.getElementById('icoSun').classList.toggle('hidden', next === 'dark');
+      document.getElementById('icoMoon').classList.toggle('hidden', next !== 'dark');
+    }
+    applyTheme(document.documentElement.dataset.theme);
+    document.getElementById('btnThemeToggle').addEventListener('click', function () {
+      applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+    });
+
+    fetch('/api/branding').then(function (r) { return r.json(); }).then(function (b) {
       document.getElementById('brandName').textContent = b.studio_name || 'ATELIER 3D STUDIO';
       document.getElementById('brandTagline').textContent = b.tagline || '';
       if (b.accent_color) document.documentElement.style.setProperty('--accent', b.accent_color);
       if (b.logo_url) {
-        const img = document.getElementById('brandLogo');
+        var img = document.getElementById('brandLogo');
         img.src = b.logo_url;
         img.classList.remove('hidden');
         document.getElementById('brandMark').classList.add('hidden');
       }
       document.title = (b.studio_name || 'Portal 3D') + ' — Proyectos';
-    }).catch(() => {});
+    }).catch(function () {});
 
-    document.getElementById('jumpForm').addEventListener('submit', e => {
+    document.getElementById('jumpForm').addEventListener('submit', function (e) {
       e.preventDefault();
-      const slug = document.getElementById('slugInput').value.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-');
+      var slug = document.getElementById('slugInput').value.trim().toLowerCase().replace(/[^a-z0-9-]+/g, '-');
       if (slug) window.location.href = '/p/' + slug;
     });
   </script>
