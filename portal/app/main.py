@@ -1,4 +1,4 @@
-"""FastAPI Backend for Interior CAD MCP Client 3D Showcase Portal & Admin Panel (v1.1.0)."""
+"""FastAPI Backend for Interior CAD MCP Client 3D Showcase Portal & Admin Panel (v2.0.0)."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from pydantic import BaseModel
 
 from .auth import (
     get_admin_password,
+    get_publish_token,
     hash_pin,
     sign_session,
     verify_pin,
@@ -35,7 +36,7 @@ BRAND_DIR.mkdir(parents=True, exist_ok=True)
 
 db = PortalDB(DATA_DIR / "portal.db")
 
-app = FastAPI(title="Interior CAD 3D Studio Portal", version="1.9.0", docs_url=None, redoc_url=None)
+app = FastAPI(title="Interior CAD 3D Studio Portal", version="2.0.0", docs_url=None, redoc_url=None)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 ADMIN_COOKIE = "icp_admin_sess"
@@ -55,9 +56,20 @@ def _safe_filename(name: str, fallback: str = "file.bin") -> str:
     return clean or fallback
 
 
+def _verify_admin_password(candidate: str) -> bool:
+    acc = db.get_admin_account()
+    stored_hash = acc.get("admin_password_hash") or ""
+    if stored_hash:
+        return verify_pin(candidate, stored_hash)
+    return hmac.compare_digest(candidate.strip(), get_admin_password().strip())
+
+
 def _is_admin(request: Request) -> bool:
     sess = verify_session(request.cookies.get(ADMIN_COOKIE))
-    return bool(sess and sess.get("role") == "admin")
+    if not (sess and sess.get("role") == "admin"):
+        return False
+    acc = db.get_admin_account()
+    return int(sess.get("sv", 1)) == int(acc.get("session_version", 1))
 
 
 def _require_admin(request: Request) -> None:
@@ -76,23 +88,41 @@ def _client_has_access(request: Request, proj: dict[str, Any]) -> bool:
 
 def _branding_payload() -> dict[str, Any]:
     b = db.get_branding()
+    custom_logo = f"/brand/{b['logo_filename']}" if b.get("logo_filename") else ""
+    default_iso = "/static/brand-iso.png" if (STATIC_DIR / "brand-iso.png").exists() else ""
     return {
         "studio_name": b.get("studio_name", "ATELIER 3D STUDIO"),
         "tagline": b.get("tagline", "Arquitectura & Diseno Interior 3D"),
-        "accent_color": b.get("accent_color", "#D69630"),
+        "accent_color": b.get("accent_color", "#B57A22"),
         "whatsapp_number": b.get("whatsapp_number", ""),
-        "logo_url": f"/brand/{b['logo_filename']}" if b.get("logo_filename") else "",
+        "logo_url": custom_logo or default_iso,
+        "has_custom_logo": bool(custom_logo),
     }
 
 
+def _masked_token(tok: str) -> str:
+    clean = tok.strip()
+    if len(clean) <= 8:
+        return "********"
+    return f"{clean[:4]}••••••••{clean[-4:]}"
+
+
 # =============================================================================
-# HEALTH & PAGES
+# HEALTH, FAVICON & PAGES
 # =============================================================================
 
 
 @app.get("/health")
 def health() -> dict[str, Any]:
-    return {"status": "ok", "version": "1.9.0"}
+    return {"status": "ok", "version": "2.0.0"}
+
+
+@app.get("/favicon.ico")
+def favicon() -> FileResponse:
+    ico = STATIC_DIR / "favicon.ico"
+    if ico.exists():
+        return FileResponse(ico, media_type="image/x-icon")
+    raise HTTPException(status_code=404, detail="Favicon not found.")
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -126,6 +156,94 @@ def serve_brand_asset(filename: str) -> FileResponse:
 
 
 # =============================================================================
+# SMART LANDING LOOKUP (Accepts Project Slug OR Access PIN!)
+# =============================================================================
+
+
+class ProjectLookupRequest(BaseModel):
+    query: str
+
+
+@app.post("/api/lookup-project")
+def lookup_project_by_slug_or_pin(body: ProjectLookupRequest) -> JSONResponse:
+    """Resolve a project from the landing page using EITHER its slug code OR its access PIN."""
+    raw = body.query.strip()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Ingresa el codigo o clave de tu proyecto.")
+
+    # 1. Try direct slug match
+    slug_candidate = re.sub(r"[^a-z0-9\-]+", "-", raw.lower()).strip("-")
+    if slug_candidate:
+        proj = db.get_project(slug_candidate)
+        if proj and proj.get("is_active"):
+            return JSONResponse(
+                {
+                    "found": True,
+                    "matched_by": "slug",
+                    "slug": slug_candidate,
+                    "title": proj["title"],
+                    "redirect_url": f"/p/{slug_candidate}",
+                }
+            )
+
+    # 2. Try matching against active projects protected by this PIN
+    pin_matches: list[dict[str, Any]] = []
+    for p in db.list_active_projects_for_lookup():
+        h = p.get("access_pin_hash") or ""
+        if h and verify_pin(raw, h):
+            pin_matches.append(p)
+
+    if len(pin_matches) == 1:
+        p = pin_matches[0]
+        s = p["slug"]
+        resp = JSONResponse(
+            {
+                "found": True,
+                "matched_by": "pin",
+                "slug": s,
+                "title": p["title"],
+                "unlocked": True,
+                "redirect_url": f"/p/{s}",
+            }
+        )
+        resp.set_cookie(
+            key=f"{CLIENT_COOKIE_PREFIX}{s}",
+            value=sign_session({"slug": s}, ttl_sec=86400 * 14),
+            httponly=True,
+            samesite="lax",
+            max_age=86400 * 14,
+        )
+        return resp
+
+    if len(pin_matches) > 1:
+        resp = JSONResponse(
+            {
+                "found": True,
+                "matched_by": "pin_multiple",
+                "matches": [
+                    {"slug": m["slug"], "title": m["title"], "client_name": m["client_name"], "url": f"/p/{m['slug']}"}
+                    for m in pin_matches
+                ],
+            }
+        )
+        for m in pin_matches:
+            s = m["slug"]
+            resp.set_cookie(
+                key=f"{CLIENT_COOKIE_PREFIX}{s}",
+                value=sign_session({"slug": s}, ttl_sec=86400 * 14),
+                httponly=True,
+                samesite="lax",
+                max_age=86400 * 14,
+            )
+        return resp
+
+    raise HTTPException(
+        status_code=404,
+        detail="No encontramos ningun proyecto activo con ese codigo o clave. Verifica el enlace enviado por el estudio.",
+    )
+
+
+# =============================================================================
 # CLIENT PROJECT API & PROTECTED FILE SERVING
 # =============================================================================
 
@@ -138,7 +256,7 @@ class ClientFeedbackRequest(BaseModel):
     author_name: str
     section: str = "General"
     message: str = ""
-    approval_status: str | None = None  # "approved" | "changes_requested" | None
+    approval_status: str | None = None
 
 
 @app.post("/api/p/{slug}/unlock")
@@ -178,7 +296,6 @@ def get_client_project_data(slug: str, request: Request) -> dict[str, Any]:
         }
 
     manifest = dict(proj.get("manifest") or {})
-    # Strictly enforce server-side visibility toggles (budget & melamine hidden by default!)
     show_budget = bool(proj["show_budget"])
     show_melamine = bool(proj["show_melamine"])
     if not show_budget:
@@ -220,7 +337,7 @@ def submit_client_feedback(slug: str, body: ClientFeedbackRequest, request: Requ
 
     new_status = proj["approval_status"]
     if body.approval_status in ("approved", "changes_requested"):
-        db.update_project_flags(s, {"approval_status": body.approval_status})
+        db.update_project_flags(s, {"approval_status": body.approval_status}, mark_web_overrides=False)
         new_status = body.approval_status
 
     return {"ok": True, "approval_status": new_status, "comment": created_comment}
@@ -240,7 +357,6 @@ def serve_project_file(slug: str, subpath: str, request: Request) -> FileRespons
     if not str(target).startswith(str(proj_root) + os.sep) or not target.is_file():
         raise HTTPException(status_code=404, detail="Archivo no encontrado.")
 
-    # Hide melamine cutlist diagram file if show_melamine is OFF (unless admin)
     if target.parent.name == "melamine" and not proj["show_melamine"] and not _is_admin(request):
         raise HTTPException(status_code=403, detail="Seccion no habilitada.")
 
@@ -272,8 +388,10 @@ async def publish_project(
     slug = _safe_slug(str(meta.get("slug") or meta.get("title") or "proyecto"))
     title = str(meta.get("title") or slug).strip()[:120]
     client_name = str(meta.get("client_name") or "").strip()[:100]
+    client_phone = meta.get("client_phone")
     location = str(meta.get("location") or "").strip()[:120]
     description = str(meta.get("description") or "").strip()[:1000]
+    overwrite_web_edits = bool(meta.get("overwrite_web_edits", False))
 
     proj_dir = (UPLOADS_DIR / slug).resolve()
     for sub in ("renders", "plans", "melamine"):
@@ -364,12 +482,14 @@ async def publish_project(
         slug=slug,
         title=title,
         client_name=client_name,
+        client_phone=str(client_phone) if client_phone is not None else None,
         location=location,
         description=description,
         manifest=manifest,
         access_pin_hash=pin_hash,
         show_budget=show_budget,
         show_melamine=show_melamine,
+        overwrite_web_edits=overwrite_web_edits,
     )
 
     return {
@@ -380,6 +500,7 @@ async def publish_project(
         "has_pin": bool(saved["access_pin_hash"]),
         "show_budget": bool(saved["show_budget"]),
         "show_melamine": bool(saved["show_melamine"]),
+        "preserved_web_edits": bool(saved.get("web_overrides")) and not overwrite_web_edits,
         "has_3d_model": bool(manifest.get("model_glb")),
         "renders_count": len(manifest.get("renders") or []),
         "plans_count": len(manifest.get("plans") or []),
@@ -398,12 +519,13 @@ class AdminLoginRequest(BaseModel):
 class ProjectUpdateRequest(BaseModel):
     title: str | None = None
     client_name: str | None = None
+    client_phone: str | None = None
     location: str | None = None
     description: str | None = None
     is_active: bool | None = None
     show_budget: bool | None = None
     show_melamine: bool | None = None
-    access_pin: str | None = None  # pass "" to remove PIN, non-empty to set/change PIN
+    access_pin: str | None = None
     approval_status: str | None = None
 
 
@@ -414,14 +536,25 @@ class BrandingUpdateRequest(BaseModel):
     whatsapp_number: str | None = None
 
 
+class AdminProfileRequest(BaseModel):
+    admin_name: str
+    admin_email: str = ""
+
+
+class AdminPasswordChangeRequest(BaseModel):
+    current_password: str
+    new_password: str
+
+
 @app.post("/api/admin/login")
 def admin_login(body: AdminLoginRequest) -> JSONResponse:
-    if not hmac.compare_digest(body.password.strip(), get_admin_password().strip()):
+    if not _verify_admin_password(body.password):
         raise HTTPException(status_code=401, detail="Contrasena incorrecta.")
+    acc = db.get_admin_account()
     resp = JSONResponse({"authenticated": True})
     resp.set_cookie(
         key=ADMIN_COOKIE,
-        value=sign_session({"role": "admin"}, ttl_sec=86400 * 7),
+        value=sign_session({"role": "admin", "sv": acc["session_version"]}, ttl_sec=86400 * 7),
         httponly=True,
         samesite="lax",
         max_age=86400 * 7,
@@ -439,11 +572,196 @@ def admin_logout() -> JSONResponse:
 @app.get("/api/admin/overview")
 def admin_overview(request: Request) -> dict[str, Any]:
     _require_admin(request)
+    acc = db.get_admin_account()
     return {
         "branding": _branding_payload(),
+        "account": {
+            "admin_name": acc["admin_name"],
+            "admin_email": acc["admin_email"],
+            "has_custom_password": acc["has_custom_password"],
+            "publish_token_preview": _masked_token(get_publish_token()),
+            "portal_version": "2.0.0",
+        },
         "projects": db.list_projects(),
         "comments": db.list_comments(),
     }
+
+
+@app.put("/api/admin/account/profile")
+def admin_update_profile(body: AdminProfileRequest, request: Request) -> dict[str, Any]:
+    _require_admin(request)
+    acc = db.update_admin_account(admin_name=body.admin_name, admin_email=body.admin_email)
+    return {
+        "ok": True,
+        "admin_name": acc["admin_name"],
+        "admin_email": acc["admin_email"],
+        "has_custom_password": acc["has_custom_password"],
+    }
+
+
+@app.put("/api/admin/account/password")
+def admin_change_password(body: AdminPasswordChangeRequest, request: Request) -> JSONResponse:
+    _require_admin(request)
+    if not _verify_admin_password(body.current_password):
+        raise HTTPException(status_code=403, detail="La contrasena actual es incorrecta.")
+    new_pw = body.new_password.strip()
+    if len(new_pw) < 6:
+        raise HTTPException(status_code=400, detail="La nueva contrasena debe tener al menos 6 caracteres.")
+    acc = db.update_admin_account(admin_password_hash=hash_pin(new_pw), bump_session_version=True)
+    resp = JSONResponse({"ok": True, "has_custom_password": True})
+    resp.set_cookie(
+        key=ADMIN_COOKIE,
+        value=sign_session({"role": "admin", "sv": acc["session_version"]}, ttl_sec=86400 * 7),
+        httponly=True,
+        samesite="lax",
+        max_age=86400 * 7,
+    )
+    return resp
+
+
+@app.post("/api/admin/account/logout-all")
+def admin_logout_all(request: Request) -> JSONResponse:
+    _require_admin(request)
+    db.update_admin_account(bump_session_version=True)
+    resp = JSONResponse({"ok": True, "authenticated": False})
+    resp.delete_cookie(ADMIN_COOKIE)
+    return resp
+
+
+@app.post("/api/admin/projects")
+async def admin_create_project_manual(
+    request: Request,
+    title: str = Form(...),
+    slug: str = Form(default=""),
+    client_name: str = Form(default=""),
+    client_phone: str = Form(default=""),
+    location: str = Form(default=""),
+    description: str = Form(default=""),
+    access_pin: str = Form(default=""),
+    show_budget: bool = Form(default=False),
+    show_melamine: bool = Form(default=False),
+    model_glb: UploadFile | None = File(default=None),
+    renders: list[UploadFile] = File(default=[]),
+    plans: list[UploadFile] = File(default=[]),
+) -> dict[str, Any]:
+    """Create a new project manually directly from /admin (with optional .glb, renders, and PDFs)."""
+    _require_admin(request)
+    clean_title = title.strip()[:120]
+    if not clean_title:
+        raise HTTPException(status_code=400, detail="El titulo del proyecto es obligatorio.")
+
+    s = _safe_slug(slug or clean_title)
+    if db.get_project(s):
+        raise HTTPException(status_code=409, detail=f"Ya existe un proyecto con el codigo '{s}'. Usa otro codigo o edita el existente.")
+
+    proj_dir = (UPLOADS_DIR / s).resolve()
+    for sub in ("renders", "plans", "melamine"):
+        (proj_dir / sub).mkdir(parents=True, exist_ok=True)
+
+    manifest: dict[str, Any] = {
+        "cameras": [],
+        "section_planes": [],
+        "floors": [],
+        "rooms": [],
+        "boq_summary": {},
+        "model_glb": None,
+        "renders": [],
+        "plans": [],
+    }
+
+    if model_glb and model_glb.filename:
+        if Path(model_glb.filename).suffix.lower() not in (".glb", ".gltf"):
+            raise HTTPException(status_code=400, detail="El modelo 3D debe ser formato .glb.")
+        dst = proj_dir / "model.glb"
+        with dst.open("wb") as f:
+            shutil.copyfileobj(model_glb.file, f)
+        manifest["model_glb"] = f"/files/{s}/model.glb"
+
+    saved_renders: list[dict[str, Any]] = []
+    for idx, rf in enumerate(renders):
+        if not rf.filename:
+            continue
+        ext = Path(rf.filename).suffix.lower()
+        if ext not in (".png", ".jpg", ".jpeg", ".webp"):
+            raise HTTPException(status_code=400, detail=f"Formato de render no valido: {ext}")
+        fname = _safe_filename(rf.filename, f"render_{idx + 1}{ext}")
+        dst = proj_dir / "renders" / fname
+        with dst.open("wb") as f:
+            shutil.copyfileobj(rf.file, f)
+        saved_renders.append(
+            {
+                "label": Path(rf.filename).stem.replace("_", " ").replace("-", " ").strip().title()[:100] or fname,
+                "filename": fname,
+                "url": f"/files/{s}/renders/{fname}",
+            }
+        )
+    manifest["renders"] = saved_renders
+
+    saved_plans: list[dict[str, Any]] = []
+    for idx, pf in enumerate(plans):
+        if not pf.filename:
+            continue
+        if Path(pf.filename).suffix.lower() != ".pdf":
+            raise HTTPException(status_code=400, detail="Los planos deben ser archivos PDF.")
+        fname = _safe_filename(pf.filename, f"plano_{idx + 1}.pdf")
+        dst = proj_dir / "plans" / fname
+        with dst.open("wb") as f:
+            shutil.copyfileobj(pf.file, f)
+        saved_plans.append(
+            {
+                "label": Path(pf.filename).stem.replace("_", " ").replace("-", " ").strip().upper()[:100] or fname,
+                "filename": fname,
+                "url": f"/files/{s}/plans/{fname}",
+            }
+        )
+    manifest["plans"] = saved_plans
+
+    pin_hash = hash_pin(access_pin) if access_pin.strip() else ""
+    db.upsert_project(
+        slug=s,
+        title=clean_title,
+        client_name=client_name.strip()[:100],
+        client_phone=client_phone.strip()[:30],
+        location=location.strip()[:120],
+        description=description.strip()[:1000],
+        manifest=manifest,
+        access_pin_hash=pin_hash,
+        show_budget=show_budget,
+        show_melamine=show_melamine,
+    )
+    return {
+        "created": True,
+        "slug": s,
+        "client_path": f"/p/{s}",
+        "has_3d_model": bool(manifest["model_glb"]),
+        "renders_count": len(saved_renders),
+        "plans_count": len(saved_plans),
+    }
+
+
+@app.post("/api/admin/projects/{slug}/model")
+async def admin_upload_project_model(
+    slug: str,
+    request: Request,
+    model_glb: UploadFile = File(...),
+) -> dict[str, Any]:
+    """Upload or replace the 3D .glb model of an existing project directly from /admin."""
+    _require_admin(request)
+    s = _safe_slug(slug)
+    proj = db.get_project(s)
+    if not proj:
+        raise HTTPException(status_code=404, detail="Proyecto no encontrado.")
+    if not model_glb.filename or Path(model_glb.filename).suffix.lower() not in (".glb", ".gltf"):
+        raise HTTPException(status_code=400, detail="El modelo 3D debe ser formato .glb.")
+    proj_dir = (UPLOADS_DIR / s).resolve()
+    proj_dir.mkdir(parents=True, exist_ok=True)
+    dst = proj_dir / "model.glb"
+    with dst.open("wb") as f:
+        shutil.copyfileobj(model_glb.file, f)
+    manifest = dict(proj.get("manifest") or {})
+    manifest["model_glb"] = f"/files/{s}/model.glb"
+    db.update_project_manifest(s, manifest)
+    return {"ok": True, "slug": s, "model_glb": manifest["model_glb"]}
 
 
 @app.patch("/api/admin/projects/{slug}")
@@ -454,7 +772,7 @@ def admin_update_project(slug: str, body: ProjectUpdateRequest, request: Request
         raise HTTPException(status_code=404, detail="Proyecto no encontrado.")
 
     updates: dict[str, Any] = {}
-    for k in ("title", "client_name", "location", "description", "approval_status"):
+    for k in ("title", "client_name", "client_phone", "location", "description", "approval_status"):
         val = getattr(body, k)
         if val is not None:
             updates[k] = val
@@ -465,8 +783,15 @@ def admin_update_project(slug: str, body: ProjectUpdateRequest, request: Request
     if body.access_pin is not None:
         updates["access_pin_hash"] = hash_pin(body.access_pin) if body.access_pin.strip() else ""
 
-    updated = db.update_project_flags(s, updates)
-    return {"ok": True, "slug": s, "is_active": bool(updated["is_active"]), "show_budget": bool(updated["show_budget"]), "show_melamine": bool(updated["show_melamine"]), "has_pin": bool(updated["access_pin_hash"])}
+    updated = db.update_project_flags(s, updates, mark_web_overrides=True)
+    return {
+        "ok": True,
+        "slug": s,
+        "is_active": bool(updated["is_active"]),
+        "show_budget": bool(updated["show_budget"]),
+        "show_melamine": bool(updated["show_melamine"]),
+        "has_pin": bool(updated["access_pin_hash"]),
+    }
 
 
 @app.delete("/api/admin/projects/{slug}")
@@ -519,14 +844,14 @@ async def admin_upload_logo(request: Request, logo: UploadFile = File(...)) -> d
     return _branding_payload()
 
 
-# --- Admin Render & Plan Asset Management (v1.9.0) ---
+# --- Admin Render & Plan Asset Management ---
 
 
 class RenderMetaItem(BaseModel):
     filename: str
     label: str | None = None
     scene: str | None = None
-    mode: str | None = None  # "day" | "night" | "other"
+    mode: str | None = None
     floor: str | None = None
     room: str | None = None
 
@@ -537,7 +862,6 @@ class AdminRendersUpdateRequest(BaseModel):
 
 @app.put("/api/admin/projects/{slug}/renders")
 def admin_update_project_renders(slug: str, body: AdminRendersUpdateRequest, request: Request) -> dict[str, Any]:
-    """Update render ordering, labels, scene pairing (Day/Night sync), floor, and room tags."""
     _require_admin(request)
     s = _safe_slug(slug)
     proj = db.get_project(s)
@@ -582,13 +906,12 @@ def admin_update_project_renders(slug: str, body: AdminRendersUpdateRequest, req
                 base.pop("room", None)
         updated_renders.append(base)
 
-    # Preserve any existing render not listed (safe non-destructive reorder/update)
     for fn, base in existing_by_fn.items():
         if fn not in seen:
             updated_renders.append(base)
 
     manifest["renders"] = updated_renders
-    db.update_project_manifest(s, manifest)
+    db.update_project_manifest(s, manifest, mark_renders_override=True)
     return {"ok": True, "slug": s, "renders": updated_renders}
 
 
@@ -602,7 +925,6 @@ async def admin_upload_project_renders(
     floor: str = Form(default=""),
     room: str = Form(default=""),
 ) -> dict[str, Any]:
-    """Upload one or more renders directly from /admin and attach optional scene/Day/Night metadata."""
     _require_admin(request)
     s = _safe_slug(slug)
     proj = db.get_project(s)
@@ -623,7 +945,6 @@ async def admin_upload_project_renders(
         if ext not in (".png", ".jpg", ".jpeg", ".webp"):
             raise HTTPException(status_code=400, detail=f"Formato no permitido: {ext}")
         fname = _safe_filename(rf.filename, f"render_{len(renders_list) + idx + 1}{ext}")
-        # Prevent silent overwrite collision when uploading similarly named files
         stem = Path(fname).stem
         suffix = Path(fname).suffix
         c = 1
@@ -654,13 +975,12 @@ async def admin_upload_project_renders(
         added.append(entry)
 
     manifest["renders"] = renders_list
-    db.update_project_manifest(s, manifest)
+    db.update_project_manifest(s, manifest, mark_renders_override=True)
     return {"ok": True, "slug": s, "added": added, "renders": renders_list}
 
 
 @app.delete("/api/admin/projects/{slug}/renders/{filename}")
 def admin_delete_project_render(slug: str, filename: str, request: Request) -> dict[str, Any]:
-    """Delete a single render from a project."""
     _require_admin(request)
     s = _safe_slug(slug)
     proj = db.get_project(s)
@@ -680,7 +1000,7 @@ def admin_delete_project_render(slug: str, filename: str, request: Request) -> d
         target.unlink(missing_ok=True)
 
     manifest["renders"] = new_renders
-    db.update_project_manifest(s, manifest)
+    db.update_project_manifest(s, manifest, mark_renders_override=True)
     return {"deleted": True, "filename": fn, "renders": new_renders}
 
 
@@ -691,7 +1011,6 @@ async def admin_upload_project_plans(
     files: list[UploadFile] = File(...),
     floor: str = Form(default=""),
 ) -> dict[str, Any]:
-    """Upload one or more PDF plan sheets directly from /admin."""
     _require_admin(request)
     s = _safe_slug(slug)
     proj = db.get_project(s)
@@ -740,7 +1059,6 @@ async def admin_upload_project_plans(
 
 @app.delete("/api/admin/projects/{slug}/plans/{filename}")
 def admin_delete_project_plan(slug: str, filename: str, request: Request) -> dict[str, Any]:
-    """Delete a single PDF plan from a project."""
     _require_admin(request)
     s = _safe_slug(slug)
     proj = db.get_project(s)

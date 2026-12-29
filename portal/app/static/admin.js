@@ -3,6 +3,7 @@ const $ = (id) => document.getElementById(id);
 let cachedProjects = [];
 let cachedComments = [];
 let cachedBranding = null;
+let cachedAccount = null;
 let editingSlug = null;
 
 function showToast(msg) {
@@ -15,6 +16,28 @@ function showToast(msg) {
 
 function escapeHtml(s) {
   return String(s || '').replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+}
+
+function slugify(s) {
+  return String(s || '')
+    .toLowerCase()
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+}
+
+function buildWhatsAppMessage(proj) {
+  const url = `${window.location.origin}/p/${proj.slug}`;
+  const studio = cachedBranding?.studio_name || 'Nuestro estudio';
+  const greeting = proj.client_name ? `Hola ${proj.client_name}` : 'Hola';
+  return `${greeting}, te compartimos la presentacion interactiva 3D, renders y planos de "${proj.title}" (${studio}):\n${url}${proj.has_pin ? '\n\n(Recuerda ingresar tu PIN de acceso privado)' : ''}`;
+}
+
+function buildWhatsAppUrl(proj) {
+  const msg = encodeURIComponent(buildWhatsAppMessage(proj));
+  const cleanPhone = String(proj.client_phone || '').replace(/[^0-9]/g, '');
+  return cleanPhone ? `https://wa.me/${cleanPhone}?text=${msg}` : `https://wa.me/?text=${msg}`;
 }
 
 // =============================================================================
@@ -49,7 +72,7 @@ if (!('closedBy' in HTMLDialogElement.prototype)) {
 }
 
 // =============================================================================
-// 2. ADMIN NAVIGATION (SIDEBAR + MOBILE BOTTOM BAR)
+// 2. ADMIN NAVIGATION (4 MODULES: PROJECTS, COMMENTS, BRANDING, ACCOUNT)
 // =============================================================================
 
 function selectAdminTab(tabName) {
@@ -59,13 +82,13 @@ function selectAdminTab(tabName) {
   $('tabProjects').classList.toggle('hidden', tabName !== 'projects');
   $('tabComments').classList.toggle('hidden', tabName !== 'comments');
   $('tabBranding').classList.toggle('hidden', tabName !== 'branding');
+  $('tabAccount').classList.toggle('hidden', tabName !== 'account');
 }
 
 document.querySelectorAll('[data-admin-tab]').forEach((btn) => {
   btn.addEventListener('click', () => selectAdminTab(btn.dataset.adminTab));
 });
 
-// Project modal inner tabs
 function selectPmTab(key) {
   document.querySelectorAll('[data-pm-tab]').forEach((b) => {
     b.setAttribute('aria-selected', String(b.dataset.pmTab === key));
@@ -80,20 +103,32 @@ document.querySelectorAll('[data-pm-tab]').forEach((btn) => {
 });
 
 // =============================================================================
-// 3. BRANDING & LIVE PREVIEW
+// 3. BRANDING & DUAL LIVE PREVIEW (DAY + NIGHT)
 // =============================================================================
 
 function updateBrandingPreview() {
   const name = $('bName').value.trim() || 'ATELIER 3D STUDIO';
   const tag = $('bTagline').value.trim() || 'Arquitectura & Diseno Interior 3D';
   const acc = $('bAccent').value || '#b57a22';
-  $('prevName').textContent = name;
-  $('prevTagline').textContent = tag;
-  $('prevMark').style.background = acc;
+  $('prevNameLight').textContent = name;
+  $('prevTagLight').textContent = tag;
+  $('prevNameDark').textContent = name;
+  $('prevTagDark').textContent = tag;
+  $('prevBtnLight').style.background = acc;
+  $('prevBtnLight').style.borderColor = acc;
+  $('prevBtnDark').style.background = acc;
+  $('prevBtnDark').style.borderColor = acc;
 }
 
 ['bName', 'bTagline', 'bAccent'].forEach((id) => {
   $(id)?.addEventListener('input', updateBrandingPreview);
+});
+
+document.querySelectorAll('[data-swatch]').forEach((sw) => {
+  sw.addEventListener('click', () => {
+    $('bAccent').value = sw.dataset.swatch;
+    updateBrandingPreview();
+  });
 });
 
 function applyBrandingUI(b) {
@@ -102,13 +137,13 @@ function applyBrandingUI(b) {
   $('brandName').textContent = b.studio_name || 'ATELIER 3D STUDIO';
   if (b.accent_color) document.documentElement.style.setProperty('--accent', b.accent_color);
   if (b.logo_url) {
-    const src = b.logo_url + '?t=' + Date.now();
+    const src = b.logo_url + (b.logo_url.includes('?') ? '&' : '?') + 't=' + Date.now();
     $('brandLogo').src = src;
     $('brandLogo').classList.remove('hidden');
     $('brandMark').classList.add('hidden');
-    $('prevLogo').src = src;
-    $('prevLogo').classList.remove('hidden');
-    $('prevMark').classList.add('hidden');
+    $('loginLogo').src = src;
+    $('prevLogoLight').src = src;
+    $('prevLogoDark').src = src;
   }
   $('bName').value = b.studio_name || '';
   $('bTagline').value = b.tagline || '';
@@ -117,8 +152,21 @@ function applyBrandingUI(b) {
   updateBrandingPreview();
 }
 
+function applyAccountUI(acc) {
+  if (!acc) return;
+  cachedAccount = acc;
+  $('brandSubAdmin').textContent = `Admin • ${acc.admin_name || 'Administrador'}`;
+  $('accName').value = acc.admin_name || 'Administrador';
+  $('accEmail').value = acc.admin_email || '';
+  $('accVersion').textContent = `v${acc.portal_version || '2.0.0'}`;
+  $('accTokenPreview').textContent = acc.publish_token_preview || '••••••••';
+  $('accPwStatus').textContent = acc.has_custom_password
+    ? 'Personalizada (guardada de forma segura en BD)'
+    : 'Inicial (desde configuracion del servidor)';
+}
+
 // =============================================================================
-// 4. PROJECTS LIST, SEARCH, FILTER & QUICK TOGGLES
+// 4. PROJECTS LIST WITH LIGHTWEIGHT PREVIEW + DIRECT WHATSAPP SEND
 // =============================================================================
 
 async function patchProject(slug, body) {
@@ -177,48 +225,67 @@ function renderProjects() {
   });
 
   if (!filtered.length) {
-    $('projectsList').innerHTML = '<div style="color:var(--muted); font-size:13.5px; padding:12px 0;">No hay proyectos que coincidan con el filtro.</div>';
+    $('projectsList').innerHTML = '<div style="color:var(--muted); font-size:13.5px; padding:12px 0;">No hay proyectos aqui todavia. Usa <strong>+ Nuevo Proyecto</strong> o publica desde Antigravity.</div>';
     return;
   }
 
   $('projectsList').innerHTML = filtered.map((p) => {
     const fullUrl = `${window.location.origin}/p/${p.slug}`;
+    const waUrl = buildWhatsAppUrl(p);
     const pillTxt = p.approval_status === 'approved' ? 'Aprobado' : p.approval_status === 'changes_requested' ? 'Pide ajustes' : 'En revision';
-    const rCount = (p.manifest?.renders || []).length;
-    const pCount = (p.manifest?.plans || []).length;
+    const renders = p.manifest?.renders || [];
+    const plans = p.manifest?.plans || [];
+    const has3d = Boolean(p.manifest?.model_glb);
+    const coverRender = renders.find((r) => r.mode === 'day') || renders[0];
+    const thumbHtml = coverRender
+      ? `<a class="proj-thumb" href="/p/${encodeURIComponent(p.slug)}" target="_blank" rel="noopener" title="Abrir presentacion">
+           <img src="${escapeHtml(coverRender.url)}" alt="${escapeHtml(p.title)}" loading="lazy" />
+           ${has3d ? '<span class="proj-thumb-tag">3D</span>' : ''}
+         </a>`
+      : `<a class="proj-thumb" href="/p/${encodeURIComponent(p.slug)}" target="_blank" rel="noopener">
+           <span>${has3d ? 'Modelo 3D' : plans.length ? 'Planos PDF' : 'Sin vista'}</span>
+         </a>`;
+
     return `
       <div class="project-row-card">
-        <div style="display:flex; flex-wrap:wrap; justify-content:space-between; gap:10px; align-items:flex-start; margin-bottom:12px;">
-          <div>
-            <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px;">
-              <strong style="font-size:15.5px;">${escapeHtml(p.title)}</strong>
-              <span class="pill ${p.approval_status}">${pillTxt}</span>
+        <div class="proj-card-layout">
+          ${thumbHtml}
+          <div style="min-inline-size:0;">
+            <div style="display:flex; flex-wrap:wrap; justify-content:space-between; gap:10px; align-items:flex-start; margin-bottom:10px;">
+              <div>
+                <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px;">
+                  <strong style="font-size:15.5px;">${escapeHtml(p.title)}</strong>
+                  <span class="pill ${p.approval_status}">${pillTxt}</span>
+                </div>
+                <div style="font-size:12.5px; color:var(--muted); margin-top:4px;">
+                  ${escapeHtml(p.client_name || 'Sin cliente')}${p.client_phone ? ' (' + escapeHtml(p.client_phone) + ')' : ''} &bull;
+                  <code>/p/${escapeHtml(p.slug)}</code> &bull;
+                  ${p.has_pin ? 'Con PIN' : 'Libre'} &bull; ${renders.length} renders &bull; ${plans.length} planos
+                </div>
+              </div>
+              <div class="toolbar-group">
+                <a class="btn sm success" href="${escapeHtml(waUrl)}" target="_blank" rel="noopener" title="Enviar enlace al cliente por WhatsApp">Enviar Cliente</a>
+                <button type="button" class="btn sm primary" onclick="openProjectManager('${escapeHtml(p.slug)}')">Editar / Pares</button>
+                <button type="button" class="btn sm" onclick="copyShareLink('${escapeHtml(fullUrl)}')">Copiar Link</button>
+                <a class="btn sm subtle" href="/p/${encodeURIComponent(p.slug)}" target="_blank" rel="noopener">Abrir</a>
+                <button type="button" class="btn sm danger" onclick="confirmAndDeleteProject('${escapeHtml(p.slug)}')">Eliminar</button>
+              </div>
             </div>
-            <div style="font-size:12.5px; color:var(--muted); margin-top:4px;">
-              ${escapeHtml(p.client_name || 'Sin cliente')} &bull; <code>/p/${escapeHtml(p.slug)}</code> &bull;
-              ${p.has_pin ? 'Con PIN' : 'Sin PIN'} &bull; ${rCount} renders &bull; ${pCount} planos
+            <div style="display:flex; flex-wrap:wrap; gap:16px; padding-top:9px; border-top:1px solid var(--border);">
+              <label class="switch">
+                <input type="checkbox" ${p.is_active ? 'checked' : ''} onchange="patchProject('${escapeHtml(p.slug)}', {is_active: this.checked})" />
+                <span class="track"></span> Activo
+              </label>
+              <label class="switch">
+                <input type="checkbox" ${p.show_budget ? 'checked' : ''} onchange="patchProject('${escapeHtml(p.slug)}', {show_budget: this.checked})" />
+                <span class="track"></span> Presupuesto
+              </label>
+              <label class="switch">
+                <input type="checkbox" ${p.show_melamine ? 'checked' : ''} onchange="patchProject('${escapeHtml(p.slug)}', {show_melamine: this.checked})" />
+                <span class="track"></span> Melamina
+              </label>
             </div>
           </div>
-          <div class="toolbar-group">
-            <button type="button" class="btn sm primary" onclick="openProjectManager('${escapeHtml(p.slug)}')">Gestionar / Pares Dia-Noche</button>
-            <button type="button" class="btn sm" onclick="copyShareLink('${escapeHtml(fullUrl)}')">Copiar Link</button>
-            <a class="btn sm subtle" href="/p/${encodeURIComponent(p.slug)}" target="_blank" rel="noopener">Ver Cliente</a>
-            <button type="button" class="btn sm danger" onclick="confirmAndDeleteProject('${escapeHtml(p.slug)}')">Eliminar</button>
-          </div>
-        </div>
-        <div style="display:flex; flex-wrap:wrap; gap:18px; padding-top:10px; border-top:1px solid var(--border);">
-          <label class="switch">
-            <input type="checkbox" ${p.is_active ? 'checked' : ''} onchange="patchProject('${escapeHtml(p.slug)}', {is_active: this.checked})" />
-            <span class="track"></span> Link Activo
-          </label>
-          <label class="switch">
-            <input type="checkbox" ${p.show_budget ? 'checked' : ''} onchange="patchProject('${escapeHtml(p.slug)}', {show_budget: this.checked})" />
-            <span class="track"></span> Mostrar Presupuesto
-          </label>
-          <label class="switch">
-            <input type="checkbox" ${p.show_melamine ? 'checked' : ''} onchange="patchProject('${escapeHtml(p.slug)}', {show_melamine: this.checked})" />
-            <span class="track"></span> Mostrar Despiece Melamina
-          </label>
         </div>
       </div>
     `;
@@ -233,7 +300,64 @@ function copyShareLink(url) {
 }
 
 // =============================================================================
-// 5. PROJECT MANAGER MODAL (GENERAL + RENDERS DAY/NIGHT PAIRING + PDF PLANS)
+// 5. CREATE NEW PROJECT MANUALLY MODAL
+// =============================================================================
+
+let cpSlugEditedManually = false;
+$('cpSlug')?.addEventListener('input', () => { cpSlugEditedManually = true; });
+$('cpName')?.addEventListener('input', () => {
+  if (!cpSlugEditedManually) $('cpSlug').value = slugify($('cpName').value);
+});
+
+$('btnNewProject')?.addEventListener('click', () => {
+  $('createProjectForm').reset();
+  $('cpErr').textContent = '';
+  cpSlugEditedManually = false;
+  $('createProjectModal').showModal();
+});
+$('btnCpClose')?.addEventListener('click', () => $('createProjectModal').close());
+$('btnCpCancel')?.addEventListener('click', () => $('createProjectModal').close());
+
+$('createProjectForm')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('cpErr').textContent = '';
+  const btn = $('btnCpSubmit');
+  btn.disabled = true;
+  btn.textContent = 'Subiendo...';
+
+  try {
+    const fd = new FormData();
+    fd.append('title', $('cpName').value.trim());
+    fd.append('slug', $('cpSlug').value.trim());
+    fd.append('client_name', $('cpClient').value.trim());
+    fd.append('client_phone', $('cpPhone').value.trim());
+    fd.append('location', $('cpLocation').value.trim());
+    fd.append('access_pin', $('cpPin').value.trim());
+    fd.append('description', $('cpDesc').value.trim());
+
+    if ($('cpModel').files[0]) fd.append('model_glb', $('cpModel').files[0]);
+    Array.from($('cpRenders').files || []).forEach((f) => fd.append('renders', f));
+    Array.from($('cpPlans').files || []).forEach((f) => fd.append('plans', f));
+
+    const resp = await fetch('/api/admin/projects', { method: 'POST', body: fd });
+    const data = await resp.json();
+    if (!resp.ok) {
+      $('cpErr').textContent = data.detail || 'No se pudo crear el proyecto.';
+      return;
+    }
+    $('createProjectModal').close();
+    showToast(`Proyecto "${data.slug}" publicado.`);
+    await loadOverview();
+  } catch {
+    $('cpErr').textContent = 'Error de conexion al subir archivos.';
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Crear y Publicar Proyecto';
+  }
+});
+
+// =============================================================================
+// 6. PROJECT MANAGER MODAL (GENERAL + RENDERS DAY/NIGHT + 3D MODEL + PDFS)
 // =============================================================================
 
 function openProjectManager(slug) {
@@ -242,12 +366,18 @@ function openProjectManager(slug) {
   editingSlug = slug;
 
   $('pmTitle').textContent = proj.title || slug;
-  $('pmSlugSub').textContent = `/p/${slug} • ${proj.has_pin ? 'Protegido con PIN' : 'Acceso libre'}`;
+  $('pmSlugSub').textContent = `Codigo (slug): ${slug} • ${proj.has_pin ? 'Con PIN' : 'Acceso libre'}`;
   $('pmEditTitle').value = proj.title || '';
   $('pmEditClient').value = proj.client_name || '';
+  $('pmEditPhone').value = proj.client_phone || '';
   $('pmEditLocation').value = proj.location || '';
   $('pmEditDesc').value = proj.description || '';
   $('pmEditPin').value = '';
+  $('btnSendWaDirect').href = buildWhatsAppUrl(proj);
+
+  $('pmModelStatus').textContent = proj.manifest?.model_glb
+    ? 'Modelo 3D activo cargado (.glb). Puedes reemplazarlo subiendo un archivo nuevo:'
+    : 'Aun no hay modelo 3D cargado. Sube un archivo .glb para activar el visor interactivo:';
 
   renderModalRenders(proj);
   renderModalPlans(proj);
@@ -256,6 +386,11 @@ function openProjectManager(slug) {
   const dlg = $('projectModal');
   if (!dlg.open) dlg.showModal();
 }
+
+$('btnCopySlug')?.addEventListener('click', () => {
+  if (!editingSlug) return;
+  navigator.clipboard.writeText(editingSlug).then(() => showToast(`Slug "${editingSlug}" copiado.`));
+});
 
 function renderModalRenders(proj) {
   const renders = proj.manifest?.renders || [];
@@ -299,7 +434,7 @@ function renderModalPlans(proj) {
   const plans = proj.manifest?.plans || [];
   const wrap = $('pmPlansList');
   if (!plans.length) {
-    wrap.innerHTML = '<div style="color:var(--muted); font-size:13px;">No hay planos PDF cargados en este proyecto.</div>';
+    wrap.innerHTML = '<div style="color:var(--muted); font-size:13px;">No hay planos PDF cargados.</div>';
     return;
   }
   wrap.innerHTML = plans.map((p) => `
@@ -324,6 +459,7 @@ $('pmGeneralForm').addEventListener('submit', async (e) => {
   const body = {
     title: $('pmEditTitle').value.trim(),
     client_name: $('pmEditClient').value.trim(),
+    client_phone: $('pmEditPhone').value.trim(),
     location: $('pmEditLocation').value.trim(),
     description: $('pmEditDesc').value.trim(),
   };
@@ -341,10 +477,7 @@ $('pmGeneralForm').addEventListener('submit', async (e) => {
 $('btnCopyWaMsg').onclick = () => {
   const proj = cachedProjects.find((p) => p.slug === editingSlug);
   if (!proj) return;
-  const url = `${window.location.origin}/p/${proj.slug}`;
-  const studio = cachedBranding?.studio_name || 'Nuestro estudio';
-  const msg = `Hola ${proj.client_name || ''}, te compartimos la presentacion interactiva 3D, renders y planos de "${proj.title}" (${studio}):\n${url}${proj.has_pin ? '\n(Solicita tu PIN de acceso si aun no lo tienes)' : ''}`;
-  navigator.clipboard.writeText(msg.trim()).then(() => showToast('Mensaje listo para pegar en WhatsApp.'));
+  navigator.clipboard.writeText(buildWhatsAppMessage(proj)).then(() => showToast('Mensaje copiado para WhatsApp.'));
 };
 
 $('btnSaveRendersMeta').onclick = async () => {
@@ -368,7 +501,7 @@ $('btnSaveRendersMeta').onclick = async () => {
     const updated = cachedProjects.find((p) => p.slug === editingSlug);
     if (updated) renderModalRenders(updated);
   } else {
-    showToast('Error al guardar metadatos de renders.');
+    showToast('Error al guardar metadatos.');
   }
 };
 
@@ -403,6 +536,23 @@ async function deleteSingleRender(slug, filename) {
   }
 }
 
+$('pmUploadModelForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!editingSlug || !$('upModelFile').files[0]) return;
+  const fd = new FormData();
+  fd.append('model_glb', $('upModelFile').files[0]);
+  const resp = await fetch(`/api/admin/projects/${encodeURIComponent(editingSlug)}/model`, { method: 'POST', body: fd });
+  if (resp.ok) {
+    $('upModelFile').value = '';
+    showToast('Modelo 3D (.glb) actualizado.');
+    await loadOverview();
+    const updated = cachedProjects.find((p) => p.slug === editingSlug);
+    if (updated) openProjectManager(editingSlug);
+  } else {
+    showToast('Error al subir el modelo 3D.');
+  }
+});
+
 $('pmUploadPlanForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   if (!editingSlug) return;
@@ -434,7 +584,65 @@ async function deleteSinglePlan(slug, filename) {
 }
 
 // =============================================================================
-// 6. COMMENTS, OVERVIEW & AUTH
+// 7. ACCOUNT & SECURITY (PROFILE, CHANGE PASSWORD, LOGOUT ALL)
+// =============================================================================
+
+$('profileForm')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const resp = await fetch('/api/admin/account/profile', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      admin_name: $('accName').value.trim(),
+      admin_email: $('accEmail').value.trim(),
+    }),
+  });
+  if (resp.ok) {
+    showToast('Perfil actualizado.');
+    loadOverview();
+  } else {
+    showToast('No se pudo actualizar el perfil.');
+  }
+});
+
+$('passwordForm')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const msgEl = $('pwMsg');
+  msgEl.textContent = '';
+  const cur = $('pwCurrent').value;
+  const nw = $('pwNew').value;
+  const cf = $('pwConfirm').value;
+  if (nw !== cf) {
+    msgEl.style.color = 'var(--danger)';
+    msgEl.textContent = 'Las nuevas contrasenas no coinciden.';
+    return;
+  }
+  const resp = await fetch('/api/admin/account/password', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ current_password: cur, new_password: nw }),
+  });
+  const data = await resp.json();
+  if (!resp.ok) {
+    msgEl.style.color = 'var(--danger)';
+    msgEl.textContent = data.detail || 'No se pudo cambiar la contrasena.';
+    return;
+  }
+  $('passwordForm').reset();
+  msgEl.style.color = 'var(--ok)';
+  msgEl.textContent = 'Contrasena actualizada. Tus sesiones anteriores fueron cerradas.';
+  showToast('Contrasena actualizada correctamente.');
+  loadOverview();
+});
+
+$('btnLogoutAll')?.addEventListener('click', async () => {
+  await fetch('/api/admin/account/logout-all', { method: 'POST' });
+  showToast('Todas las sesiones fueron cerradas.');
+  loadOverview();
+});
+
+// =============================================================================
+// 8. COMMENTS, OVERVIEW & AUTH
 // =============================================================================
 
 async function toggleResolveComment(id, resolved) {
@@ -486,6 +694,7 @@ async function loadOverview() {
   cachedProjects = data.projects || [];
   cachedComments = data.comments || [];
   applyBrandingUI(data.branding);
+  applyAccountUI(data.account);
   renderProjects();
   renderAdminComments();
 }
@@ -527,7 +736,7 @@ $('brandingForm').addEventListener('submit', async (e) => {
   });
   if (resp.ok) {
     applyBrandingUI(await resp.json());
-    showToast('Marca actualizada en todo el portal.');
+    showToast('Identidad actualizada en todo el portal.');
   }
 });
 

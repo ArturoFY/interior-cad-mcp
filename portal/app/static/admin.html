@@ -5,6 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="color-scheme" content="light dark" />
   <title>Panel de Administracion — Portal 3D Studio</title>
+  <link rel="icon" href="/static/favicon.ico" sizes="any" />
+  <link rel="icon" type="image/png" href="/static/favicon.png" />
+  <link rel="apple-touch-icon" href="/static/apple-touch-icon.png" />
   <script>
     (function () {
       try {
@@ -20,11 +23,11 @@
 <body>
   <header class="topbar">
     <div class="brand">
-      <img id="brandLogo" class="brand-logo hidden" alt="Logo del estudio" />
-      <div id="brandMark" class="brand-mark">3D</div>
+      <img id="brandLogo" class="brand-logo" src="/static/brand-iso.png" alt="Logo del estudio" />
+      <div id="brandMark" class="brand-mark hidden">3D</div>
       <div class="brand-text">
         <div id="brandName" class="brand-title">ATELIER 3D STUDIO</div>
-        <div class="brand-sub">Panel de Administracion</div>
+        <div id="brandSubAdmin" class="brand-sub">Panel de Administracion</div>
       </div>
     </div>
     <div class="topbar-actions">
@@ -40,9 +43,14 @@
   <!-- Admin Login Gate -->
   <section id="loginGate" class="center-gate">
     <div class="gate-card">
-      <div class="gate-eyebrow">Administracion</div>
-      <h1 style="font-size:22px; margin-bottom:8px;">Acceso del Estudio</h1>
-      <p style="color:var(--muted); font-size:13.5px; margin:0 0 18px;">Gestiona proyectos publicados, pares de renders Dia/Noche, visibilidad de presupuestos, PINs, comentarios y marca.</p>
+      <div style="display:flex; align-items:center; gap:12px; margin-bottom:14px;">
+        <img id="loginLogo" src="/static/brand-iso.png" alt="Marca" style="width:40px; height:40px; object-fit:contain;" />
+        <div>
+          <div class="gate-eyebrow" style="margin:0;">Administracion</div>
+          <h1 style="font-size:21px;">Acceso del Estudio</h1>
+        </div>
+      </div>
+      <p style="color:var(--muted); font-size:13.5px; margin:0 0 18px;">Sube proyectos manualmente, empareja renders Dia/Noche, comparte por WhatsApp y administra la marca y seguridad del portal.</p>
       <form id="loginForm" style="display:flex; flex-direction:column; gap:10px;">
         <input id="adminPass" type="password" placeholder="Contrasena de administrador" required autocomplete="current-password" />
         <button class="btn primary" type="submit">Entrar al Panel</button>
@@ -63,8 +71,12 @@
         <span>Comentarios</span>
       </button>
       <button type="button" class="admin-nav-btn" role="tab" data-admin-tab="branding" aria-selected="false">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-        <span>Marca del Estudio</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>
+        <span>Identidad y Marca</span>
+      </button>
+      <button type="button" class="admin-nav-btn" role="tab" data-admin-tab="account" aria-selected="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+        <span>Cuenta y Seguridad</span>
       </button>
     </aside>
 
@@ -76,14 +88,15 @@
           <div class="card-header">
             <div class="card-title"><span class="dot"></span> Proyectos Publicados</div>
             <div class="toolbar-group">
-              <input id="projSearch" type="search" placeholder="Buscar proyecto o cliente..." style="width:210px;" />
+              <input id="projSearch" type="search" placeholder="Buscar proyecto o cliente..." style="width:200px;" />
               <select id="projStatusFilter" style="width:auto;" aria-label="Filtrar por estado">
                 <option value="all">Todos</option>
-                <option value="pending">Pendientes</option>
+                <option value="pending">En revision</option>
                 <option value="approved">Aprobados</option>
                 <option value="changes_requested">Piden ajustes</option>
               </select>
-              <button id="btnRefresh" type="button" class="btn sm">Actualizar</button>
+              <button id="btnNewProject" type="button" class="btn sm primary">+ Nuevo Proyecto</button>
+              <button id="btnRefresh" type="button" class="btn sm subtle">Actualizar</button>
             </div>
           </div>
           <div id="projectsList"></div>
@@ -105,60 +118,174 @@
         </div>
       </section>
 
-      <!-- TAB 3: BRANDING -->
+      <!-- TAB 3: IMPROVED 2-COLUMN IDENTIDAD Y MARCA -->
       <section id="tabBranding" class="hidden">
-        <div class="card">
-          <div class="card-header">
-            <div class="card-title"><span class="dot"></span> Identidad y Marca del Estudio</div>
+        <div class="branding-grid">
+          <div class="card" style="margin-bottom:0;">
+            <div class="card-header">
+              <div class="card-title"><span class="dot"></span> Identidad y Marca del Estudio</div>
+            </div>
+            <form id="brandingForm" style="display:flex; flex-direction:column; gap:14px;">
+              <div class="form-grid">
+                <div class="field">
+                  <label for="bName">Nombre del Estudio</label>
+                  <input id="bName" type="text" placeholder="ATELIER 3D STUDIO" required />
+                </div>
+                <div class="field">
+                  <label for="bTagline">Subtitulo / Especialidad</label>
+                  <input id="bTagline" type="text" placeholder="Arquitectura & Diseno Interior 3D" />
+                </div>
+              </div>
+
+              <div class="form-grid">
+                <div class="field">
+                  <label for="bWhatsapp">WhatsApp del Estudio (ej. +51999888777)</label>
+                  <input id="bWhatsapp" type="text" placeholder="+51..." />
+                </div>
+                <div class="field">
+                  <label for="bAccent">Color de Acento Corporativo</label>
+                  <div style="display:flex; align-items:center; gap:8px;">
+                    <input id="bAccent" type="color" value="#b57a22" style="width:52px; height:36px; padding:2px;" />
+                    <div class="swatch-row" style="margin-top:0;">
+                      <button type="button" class="swatch-btn" data-swatch="#B57A22" style="background:#B57A22;" title="Dorado Estudio"></button>
+                      <button type="button" class="swatch-btn" data-swatch="#1E293B" style="background:#1E293B;" title="Grafito Corporativo"></button>
+                      <button type="button" class="swatch-btn" data-swatch="#0F766E" style="background:#0F766E;" title="Verde Esmeralda"></button>
+                      <button type="button" class="swatch-btn" data-swatch="#9A3412" style="background:#9A3412;" title="Terracota"></button>
+                      <button type="button" class="swatch-btn" data-swatch="#1D4ED8" style="background:#1D4ED8;" title="Azul Arquitectura"></button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <button class="btn primary" type="submit">Guardar Identidad</button>
+              </div>
+            </form>
+
+            <hr style="border:none; border-top:1px solid var(--border); margin:18px 0;" />
+
+            <div style="display:flex; flex-direction:column; gap:8px;">
+              <strong style="font-size:13.5px;">Logo / Isotipo del Estudio</strong>
+              <p style="font-size:12.5px; color:var(--muted); margin:0;">Por defecto se usa tu isotipo oficial (tambien activo como icono del navegador). Si deseas cambiarlo, sube un PNG o SVG transparente:</p>
+              <form id="logoForm" style="display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-top:4px;">
+                <input id="logoFile" type="file" accept=".png,.svg,.jpg,.jpeg,.webp" style="width:auto;" required />
+                <button class="btn sm" type="submit">Actualizar Logo</button>
+              </form>
+            </div>
           </div>
 
-          <div class="branding-preview">
-            <div class="brand">
-              <img id="prevLogo" class="brand-logo hidden" alt="Vista previa logo" />
-              <div id="prevMark" class="brand-mark">3D</div>
-              <div class="brand-text">
-                <div id="prevName" class="brand-title">ATELIER 3D STUDIO</div>
-                <div id="prevTagline" class="brand-sub">Arquitectura &amp; Diseno Interior 3D</div>
+          <!-- Right Column: Sticky Dual Day/Night Live Preview -->
+          <div class="branding-preview-stack">
+            <div style="font-size:12px; font-weight:600; color:var(--muted); text-transform:uppercase; letter-spacing:0.06em;">Vista previa en vivo</div>
+
+            <div class="branding-preview-card mode-light">
+              <div class="branding-preview-bar">
+                <div class="brand">
+                  <img id="prevLogoLight" class="brand-logo" src="/static/brand-iso.png" alt="Logo claro" style="height:28px;" />
+                  <div class="brand-text">
+                    <div id="prevNameLight" class="brand-title" style="font-size:12px;">ATELIER 3D STUDIO</div>
+                    <div id="prevTagLight" class="brand-sub" style="font-size:10px;">Arquitectura &amp; Diseno Interior 3D</div>
+                  </div>
+                </div>
+                <span class="pill" style="font-size:10px;">Modo Dia</span>
+              </div>
+              <div style="padding:14px; display:flex; align-items:center; justify-content:space-between; gap:10px;">
+                <div>
+                  <div style="font-size:13px; font-weight:700;">Proyecto de Ejemplo</div>
+                  <div style="font-size:11px; opacity:0.7;">Vista del cliente en modo claro</div>
+                </div>
+                <span id="prevBtnLight" class="btn sm primary" style="pointer-events:none; font-size:11px;">Aprobar</span>
               </div>
             </div>
-            <span class="pill">Vista previa</span>
+
+            <div class="branding-preview-card mode-dark">
+              <div class="branding-preview-bar">
+                <div class="brand">
+                  <img id="prevLogoDark" class="brand-logo" src="/static/brand-iso.png" alt="Logo oscuro" style="height:28px;" />
+                  <div class="brand-text">
+                    <div id="prevNameDark" class="brand-title" style="font-size:12px; color:#f3f4f6;">ATELIER 3D STUDIO</div>
+                    <div id="prevTagDark" class="brand-sub" style="font-size:10px; color:#98a2b3;">Arquitectura &amp; Diseno Interior 3D</div>
+                  </div>
+                </div>
+                <span class="pill" style="font-size:10px; background:#1d222e; color:#98a2b3;">Modo Noche</span>
+              </div>
+              <div style="padding:14px; display:flex; align-items:center; justify-content:space-between; gap:10px;">
+                <div>
+                  <div style="font-size:13px; font-weight:700;">Proyecto de Ejemplo</div>
+                  <div style="font-size:11px; color:#98a2b3;">Vista del cliente en modo nocturno</div>
+                </div>
+                <span id="prevBtnDark" class="btn sm primary" style="pointer-events:none; font-size:11px;">Aprobar</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: ACCOUNT & SECURITY -->
+      <section id="tabAccount" class="hidden">
+        <div class="settings-grid">
+          <div class="card" style="margin-bottom:0;">
+            <div class="card-header">
+              <div class="card-title"><span class="dot"></span> Perfil del Administrador</div>
+            </div>
+            <form id="profileForm" style="display:flex; flex-direction:column; gap:12px;">
+              <div class="field">
+                <label for="accName">Nombre visible</label>
+                <input id="accName" type="text" placeholder="Ej. Diego — Arquitecto" required />
+              </div>
+              <div class="field">
+                <label for="accEmail">Correo de contacto / respaldo</label>
+                <input id="accEmail" type="text" placeholder="contacto@tuestudio.com" />
+              </div>
+              <div>
+                <button class="btn primary" type="submit">Guardar Perfil</button>
+              </div>
+            </form>
           </div>
 
-          <form id="brandingForm" class="form-grid" style="margin-bottom:18px;">
-            <div class="field">
-              <label for="bName">Nombre del Estudio</label>
-              <input id="bName" type="text" placeholder="ATELIER 3D STUDIO" required />
+          <div class="card" style="margin-bottom:0;">
+            <div class="card-header">
+              <div class="card-title"><span class="dot"></span> Cambiar Contrasena</div>
             </div>
-            <div class="field">
-              <label for="bTagline">Subtitulo / Especialidad</label>
-              <input id="bTagline" type="text" placeholder="Arquitectura & Diseno Interior 3D" />
-            </div>
-            <div class="field">
-              <label for="bWhatsapp">WhatsApp de Contacto (con codigo pais, ej. +51999888777)</label>
-              <input id="bWhatsapp" type="text" placeholder="+51..." />
-            </div>
-            <div class="field">
-              <label for="bAccent">Color de Acento del Portal</label>
-              <input id="bAccent" type="color" value="#b57a22" style="height:40px; padding:4px;" />
-            </div>
-            <div style="grid-column:1 / -1;">
-              <button class="btn primary" type="submit">Guardar Marca</button>
-            </div>
-          </form>
+            <form id="passwordForm" style="display:flex; flex-direction:column; gap:12px;">
+              <div class="field">
+                <label for="pwCurrent">Contrasena actual</label>
+                <input id="pwCurrent" type="password" required autocomplete="current-password" />
+              </div>
+              <div class="field">
+                <label for="pwNew">Nueva contrasena (minimo 6 caracteres)</label>
+                <input id="pwNew" type="password" minlength="6" required autocomplete="new-password" />
+              </div>
+              <div class="field">
+                <label for="pwConfirm">Confirmar nueva contrasena</label>
+                <input id="pwConfirm" type="password" minlength="6" required autocomplete="new-password" />
+              </div>
+              <div id="pwMsg" style="font-size:12.5px;"></div>
+              <div>
+                <button class="btn primary" type="submit">Actualizar Contrasena</button>
+              </div>
+            </form>
+          </div>
 
-          <hr style="border:none; border-top:1px solid var(--border); margin:18px 0;" />
-
-          <form id="logoForm" style="display:flex; flex-wrap:wrap; gap:10px; align-items:center;">
-            <label for="logoFile" style="font-size:13px; color:var(--muted);">Logo del Estudio (PNG / SVG / WEBP):</label>
-            <input id="logoFile" type="file" accept=".png,.svg,.jpg,.jpeg,.webp" style="width:auto;" required />
-            <button class="btn sm" type="submit">Subir Logo</button>
-          </form>
+          <div class="card" style="margin-bottom:0; grid-column: 1 / -1;">
+            <div class="card-header">
+              <div class="card-title"><span class="dot"></span> Sesiones y Conexion Antigravity MCP</div>
+            </div>
+            <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:14px;">
+              <div style="font-size:13px; color:var(--muted);">
+                <div>Version del portal: <strong id="accVersion" style="color:var(--text);">2.0.0</strong></div>
+                <div style="margin-top:4px;">Token de publicacion MCP: <code id="accTokenPreview">••••••••</code></div>
+                <div style="margin-top:4px;">Estado de contrasena: <strong id="accPwStatus" style="color:var(--text);">Variable de entorno</strong></div>
+              </div>
+              <button id="btnLogoutAll" type="button" class="btn danger sm">Cerrar todas las sesiones activas</button>
+            </div>
+          </div>
         </div>
       </section>
     </main>
   </div>
 
-  <!-- Mobile Bottom Bar for Admin -->
+  <!-- Mobile Bottom Bar for Admin (4 Modules) -->
   <nav id="adminMobileNav" class="mobile-bottom-nav hidden" role="tablist" aria-label="Navegacion admin movil">
     <button type="button" class="mobile-nav-item" role="tab" data-admin-tab="projects" aria-selected="true">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M12 2 2 7l10 5 10-5-10-5Z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/></svg>
@@ -166,15 +293,81 @@
     </button>
     <button type="button" class="mobile-nav-item" role="tab" data-admin-tab="comments" aria-selected="false">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-      <span>Comentarios</span>
+      <span>Mensajes</span>
     </button>
     <button type="button" class="mobile-nav-item" role="tab" data-admin-tab="branding" aria-selected="false">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33"/></svg>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>
       <span>Marca</span>
+    </button>
+    <button type="button" class="mobile-nav-item" role="tab" data-admin-tab="account" aria-selected="false">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+      <span>Cuenta</span>
     </button>
   </nav>
 
-  <!-- Native <dialog>: Manage Project (General, Renders Day/Night Pairing, PDFs) -->
+  <!-- Native <dialog>: Create New Project Manually -->
+  <dialog id="createProjectModal" closedby="any" aria-labelledby="cpTitle">
+    <div class="dialog-head">
+      <div>
+        <h2 id="cpTitle">Subir Nuevo Proyecto Manualmente</h2>
+        <div style="font-size:12px; color:var(--muted);">Crea un enlace para tu cliente directo desde la web sin usar terminal</div>
+      </div>
+      <button id="btnCpClose" type="button" class="btn sm subtle">Cerrar</button>
+    </div>
+    <form id="createProjectForm" class="dialog-body" style="display:flex; flex-direction:column; gap:14px;">
+      <div class="form-grid">
+        <div class="field">
+          <label for="cpName">Titulo del Proyecto *</label>
+          <input id="cpName" type="text" placeholder="Ej. Remodelacion Sala Comedor" required />
+        </div>
+        <div class="field">
+          <label for="cpSlug">Codigo / URL (se genera automatico)</label>
+          <input id="cpSlug" type="text" placeholder="remodelacion-sala-comedor" />
+        </div>
+        <div class="field">
+          <label for="cpClient">Nombre del Cliente</label>
+          <input id="cpClient" type="text" placeholder="Ej. Sra. Cinthia" />
+        </div>
+        <div class="field">
+          <label for="cpPhone">WhatsApp del Cliente (opcional, con +51)</label>
+          <input id="cpPhone" type="text" placeholder="+51999888777" />
+        </div>
+        <div class="field">
+          <label for="cpLocation">Ubicacion</label>
+          <input id="cpLocation" type="text" placeholder="Huancayo, Peru" />
+        </div>
+        <div class="field">
+          <label for="cpPin">PIN / Clave de acceso (opcional)</label>
+          <input id="cpPin" type="text" placeholder="Ej. 2026" autocomplete="off" />
+        </div>
+      </div>
+      <div class="field">
+        <label for="cpDesc">Descripcion breve</label>
+        <textarea id="cpDesc" rows="2" placeholder="Propuesta de diseno interior, iluminacion y mobiliario a medida..."></textarea>
+      </div>
+      <div class="form-grid">
+        <div class="field">
+          <label for="cpModel">Modelo 3D (.glb opcional)</label>
+          <input id="cpModel" type="file" accept=".glb,.gltf" />
+        </div>
+        <div class="field">
+          <label for="cpRenders">Renders (multiples PNG / JPG / WEBP)</label>
+          <input id="cpRenders" type="file" accept=".png,.jpg,.jpeg,.webp" multiple />
+        </div>
+        <div class="field">
+          <label for="cpPlans">Planos Arquitectonicos (multiples PDF)</label>
+          <input id="cpPlans" type="file" accept=".pdf" multiple />
+        </div>
+      </div>
+      <div id="cpErr" style="color:var(--danger); font-size:12.5px;"></div>
+      <div style="display:flex; justify-content:flex-end; gap:8px; padding-top:8px; border-top:1px solid var(--border);">
+        <button id="btnCpCancel" type="button" class="btn">Cancelar</button>
+        <button id="btnCpSubmit" type="submit" class="btn primary">Crear y Publicar Proyecto</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native <dialog>: Manage Project (General, Renders Day/Night Pairing, 3D & PDFs) -->
   <dialog id="projectModal" closedby="any" aria-labelledby="pmTitle">
     <div class="dialog-head">
       <div>
@@ -185,29 +378,37 @@
     </div>
 
     <div class="dock-tabs" role="tablist" aria-label="Pestanas de gestion del proyecto">
-      <button type="button" class="dock-tab" role="tab" data-pm-tab="general" aria-selected="true">General y PIN</button>
+      <button type="button" class="dock-tab" role="tab" data-pm-tab="general" aria-selected="true">General y Envio</button>
       <button type="button" class="dock-tab" role="tab" data-pm-tab="renders" aria-selected="false">Renders y Pares Dia/Noche</button>
-      <button type="button" class="dock-tab" role="tab" data-pm-tab="plans" aria-selected="false">Planos PDF</button>
+      <button type="button" class="dock-tab" role="tab" data-pm-tab="plans" aria-selected="false">Modelo 3D y Planos</button>
     </div>
 
     <div class="dialog-body">
       <!-- PM Tab 1: General & PIN -->
       <div id="pmTabGeneral">
+        <div class="info-banner">
+          <strong>Sincronizacion segura con tu PC:</strong> El codigo <code>slug</code> nunca cambia al editar el titulo aqui. Tus cambios de titulo, cliente, telefono y pares Dia/Noche <strong>se respetan automaticamente</strong> cuando vuelves a publicar desde SketchUp/Antigravity con el mismo slug.
+          <button id="btnCopySlug" type="button" class="btn sm subtle" style="margin-left:8px;">Copiar slug para PC</button>
+        </div>
         <form id="pmGeneralForm" class="form-grid">
           <div class="field">
             <label for="pmEditTitle">Titulo del Proyecto</label>
             <input id="pmEditTitle" type="text" required />
           </div>
           <div class="field">
-            <label for="pmEditClient">Cliente</label>
+            <label for="pmEditClient">Nombre del Cliente</label>
             <input id="pmEditClient" type="text" />
+          </div>
+          <div class="field">
+            <label for="pmEditPhone">WhatsApp del Cliente (ej. +51999888777)</label>
+            <input id="pmEditPhone" type="text" placeholder="+51..." />
           </div>
           <div class="field">
             <label for="pmEditLocation">Ubicacion</label>
             <input id="pmEditLocation" type="text" />
           </div>
-          <div class="field">
-            <label for="pmEditPin">Nuevo PIN (deja en blanco para no cambiar; escribe "QUITAR" para desactivar)</label>
+          <div class="field" style="grid-column:1 / -1;">
+            <label for="pmEditPin">Nuevo PIN (vacio = mantener actual; escribe "QUITAR" para acceso libre)</label>
             <input id="pmEditPin" type="text" placeholder="Ej. 2026 o QUITAR" autocomplete="off" />
           </div>
           <div class="field" style="grid-column:1 / -1;">
@@ -215,8 +416,9 @@
             <textarea id="pmEditDesc" rows="2"></textarea>
           </div>
           <div style="grid-column:1 / -1; display:flex; flex-wrap:wrap; gap:10px; align-items:center;">
-            <button type="submit" class="btn primary">Guardar Datos</button>
-            <button id="btnCopyWaMsg" type="button" class="btn success">Copiar Mensaje WhatsApp</button>
+            <button type="submit" class="btn primary">Guardar Cambios</button>
+            <a id="btnSendWaDirect" class="btn success" target="_blank" rel="noopener">Enviar por WhatsApp</a>
+            <button id="btnCopyWaMsg" type="button" class="btn subtle">Copiar Mensaje</button>
           </div>
         </form>
       </div>
@@ -239,7 +441,7 @@
             <input id="upRenderFiles" type="file" accept=".png,.jpg,.jpeg,.webp" multiple required />
           </div>
           <div class="field">
-            <label for="upRenderScene">Ambiente / Escena (ej. Sala Principal)</label>
+            <label for="upRenderScene">Ambiente / Escena</label>
             <input id="upRenderScene" type="text" placeholder="Ej. Escritorio Ninos" />
           </div>
           <div class="field">
@@ -247,7 +449,7 @@
             <select id="upRenderMode">
               <option value="day">Dia</option>
               <option value="night">Noche</option>
-              <option value="other">Otra variante</option>
+              <option value="other">Variante</option>
             </select>
           </div>
           <div style="grid-column:1 / -1;">
@@ -256,11 +458,18 @@
         </form>
       </div>
 
-      <!-- PM Tab 3: Plans PDF -->
+      <!-- PM Tab 3: 3D Model & Plans PDF -->
       <div id="pmTabPlans" class="hidden">
-        <div id="pmPlansList" style="margin-bottom:14px;"></div>
+        <h3 style="font-size:14px; margin-bottom:8px;">Modelo 3D (.glb)</h3>
+        <div id="pmModelStatus" style="font-size:12.5px; color:var(--muted); margin-bottom:8px;"></div>
+        <form id="pmUploadModelForm" style="display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-bottom:16px;">
+          <input id="upModelFile" type="file" accept=".glb,.gltf" style="width:auto;" required />
+          <button type="submit" class="btn sm">Subir / Reemplazar 3D (.glb)</button>
+        </form>
+
         <hr style="border:none; border-top:1px solid var(--border); margin:14px 0;" />
-        <h3 style="font-size:14px; margin-bottom:10px;">Subir planos PDF</h3>
+        <h3 style="font-size:14px; margin-bottom:10px;">Planos Arquitectonicos (PDF)</h3>
+        <div id="pmPlansList" style="margin-bottom:14px;"></div>
         <form id="pmUploadPlanForm" style="display:flex; flex-wrap:wrap; gap:10px; align-items:center;">
           <input id="upPlanFiles" type="file" accept=".pdf" multiple style="width:auto;" required />
           <input id="upPlanFloor" type="text" placeholder="Nivel opcional (ej. Piso 1)" style="width:180px;" />
